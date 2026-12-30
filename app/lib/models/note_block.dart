@@ -38,6 +38,10 @@ class NoteBlock {
   final bool highlight;
   final bool code;
   final String? url;
+  final String? previewTitle;
+  final String? previewDescription;
+  final String? previewImageUrl;
+  final bool showPreview;
   final String? mediaId;
   final String? localImagePath;
   final List<List<String>> rows;
@@ -55,6 +59,10 @@ class NoteBlock {
     this.highlight = false,
     this.code = false,
     this.url,
+    this.previewTitle,
+    this.previewDescription,
+    this.previewImageUrl,
+    this.showPreview = true,
     this.mediaId,
     this.localImagePath,
     this.rows = const [],
@@ -66,6 +74,10 @@ class NoteBlock {
     int indent = 0,
     bool checked = false,
     String? url,
+    String? previewTitle,
+    String? previewDescription,
+    String? previewImageUrl,
+    bool showPreview = true,
     String? mediaId,
     String? localImagePath,
     List<List<String>>? rows,
@@ -77,6 +89,10 @@ class NoteBlock {
       indent: indent.clamp(0, 5),
       checked: checked,
       url: url,
+      previewTitle: previewTitle,
+      previewDescription: previewDescription,
+      previewImageUrl: previewImageUrl,
+      showPreview: showPreview,
       mediaId: mediaId,
       localImagePath: localImagePath,
       rows: rows ??
@@ -101,6 +117,10 @@ class NoteBlock {
     bool? highlight,
     bool? code,
     String? url,
+    String? previewTitle,
+    String? previewDescription,
+    String? previewImageUrl,
+    bool? showPreview,
     String? mediaId,
     String? localImagePath,
     List<List<String>>? rows,
@@ -118,6 +138,10 @@ class NoteBlock {
       highlight: highlight ?? this.highlight,
       code: code ?? this.code,
       url: url ?? this.url,
+      previewTitle: previewTitle ?? this.previewTitle,
+      previewDescription: previewDescription ?? this.previewDescription,
+      previewImageUrl: previewImageUrl ?? this.previewImageUrl,
+      showPreview: showPreview ?? this.showPreview,
       mediaId: mediaId ?? this.mediaId,
       localImagePath: localImagePath ?? this.localImagePath,
       rows: rows ?? this.rows,
@@ -138,6 +162,10 @@ class NoteBlock {
       if (highlight) 'highlight': highlight,
       if (code) 'code': code,
       if (url != null) 'url': url,
+      if (previewTitle != null) 'previewTitle': previewTitle,
+      if (previewDescription != null) 'previewDescription': previewDescription,
+      if (previewImageUrl != null) 'previewImageUrl': previewImageUrl,
+      if (!showPreview) 'showPreview': false,
       if (mediaId != null) 'mediaId': mediaId,
       if (localImagePath != null) 'localImagePath': localImagePath,
       if (rows.isNotEmpty) 'rows': rows,
@@ -168,6 +196,10 @@ class NoteBlock {
       highlight: json['highlight'] == true,
       code: json['code'] == true,
       url: json['url'] as String?,
+      previewTitle: json['previewTitle'] as String?,
+      previewDescription: json['previewDescription'] as String?,
+      previewImageUrl: json['previewImageUrl'] as String?,
+      showPreview: json['showPreview'] != false,
       mediaId: json['mediaId'] as String?,
       localImagePath: json['localImagePath'] as String?,
       rows: parsedRows,

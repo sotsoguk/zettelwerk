@@ -98,6 +98,7 @@ class NoteModel {
   final String plainText;
   final List<String> tags;
   final bool isPinned;
+  final int sortOrder;
   final int createdAt;
   final int updatedAt;
   final int? deletedAt;
@@ -114,6 +115,7 @@ class NoteModel {
     this.plainText = '',
     this.tags = const [],
     this.isPinned = false,
+    this.sortOrder = 0,
     required this.createdAt,
     required this.updatedAt,
     this.deletedAt,
@@ -134,6 +136,7 @@ class NoteModel {
     String? plainText,
     List<String>? tags,
     bool? isPinned,
+    int? sortOrder,
     int? updatedAt,
     int? deletedAt,
     bool clearDeletedAt = false,
@@ -150,6 +153,7 @@ class NoteModel {
       plainText: plainText ?? this.plainText,
       tags: tags ?? this.tags,
       isPinned: isPinned ?? this.isPinned,
+      sortOrder: sortOrder ?? this.sortOrder,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),

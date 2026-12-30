@@ -6,6 +6,8 @@ import 'package:uuid/uuid.dart';
 import '../data/local_db.dart';
 import '../models/entities.dart';
 import '../models/note_block.dart';
+import '../services/link_preview_service.dart';
+import '../services/share_receiver_service.dart';
 import '../services/sync_service.dart';
 import '../ui/theme.dart';
 
@@ -399,6 +401,121 @@ class AppController extends ChangeNotifier {
       dirty: true,
     );
     await db.upsertNote(updated);
+    await reload();
+    unawaited(syncNow());
+  }
+
+  Future<void> reorderNotes(int oldIndex, int newIndex) async {
+    if (oldIndex < 0 || oldIndex >= _notes.length) return;
+    if (newIndex > oldIndex) newIndex -= 1;
+    if (newIndex < 0 || newIndex >= _notes.length || oldIndex == newIndex) return;
+
+    final reordered = List<NoteModel>.from(_notes);
+    final moved = reordered.removeAt(oldIndex);
+    reordered.insert(newIndex, moved);
+
+    for (var i = 0; i < reordered.length; i++) {
+      final n = reordered[i];
+      if (n.sortOrder != i) {
+        final updated = n.copyWith(sortOrder: i);
+        reordered[i] = updated;
+        await db.upsertNote(updated);
+      }
+    }
+    _notes = reordered;
+    notifyListeners();
+  }
+
+  Future<List<NoteModel>> getAllActiveNotes() async {
+    return db.getNotes();
+  }
+
+  Future<List<NoteBlock>> _blocksFromSharedPayload(SharedPayload payload, String noteId) async {
+    final blocks = <NoteBlock>[];
+    if (payload.imagePath != null && File(payload.imagePath!).existsSync()) {
+      String? mediaId;
+      if (isAuthenticated) {
+        try {
+          mediaId = await uploadImageForNote(File(payload.imagePath!), noteId);
+        } catch (_) {}
+      }
+      blocks.add(NoteBlock.create(
+        type: BlockType.image,
+        mediaId: mediaId,
+        localImagePath: payload.imagePath,
+        text: payload.subject ?? '',
+      ));
+    }
+
+    final url = payload.extractedUrl;
+    final rawText = payload.text?.trim() ?? '';
+    if (url != null) {
+      final preview = await LinkPreviewService.fetch(url);
+      final label = (payload.subject?.trim().isNotEmpty == true)
+          ? payload.subject!.trim()
+          : (preview?.title ?? url);
+      blocks.add(NoteBlock.create(
+        type: BlockType.link,
+        text: label,
+        url: url,
+        previewTitle: preview?.title,
+        previewDescription: preview?.description,
+        previewImageUrl: preview?.imageUrl,
+        showPreview: true,
+      ));
+      final remainder = rawText.replaceFirst(url, '').trim();
+      if (remainder.isNotEmpty) {
+        blocks.add(NoteBlock.create(text: remainder));
+      }
+    } else if (rawText.isNotEmpty) {
+      for (final line in rawText.split('\n')) {
+        blocks.add(NoteBlock.create(text: line));
+      }
+    }
+    if (blocks.isEmpty) {
+      blocks.add(NoteBlock.create());
+    }
+    return blocks;
+  }
+
+  Future<NoteModel> createNoteFromSharedPayload(SharedPayload payload) async {
+    final note = await createNote(title: payload.subject?.trim() ?? '');
+    final blocks = await _blocksFromSharedPayload(payload, note.id);
+    final doc = NoteDocument(blocks: blocks);
+    final title = note.title.isNotEmpty
+        ? note.title
+        : (blocks.first.type == BlockType.link && blocks.first.text.isNotEmpty
+            ? blocks.first.text
+            : '');
+    final updated = note.copyWith(
+      title: title,
+      contentJson: doc.toJsonString(),
+      plainText: doc.extractPlainText(),
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+      dirty: true,
+    );
+    await db.upsertNote(updated);
+    _selectedNote = updated;
+    await reload();
+    unawaited(syncNow());
+    return updated;
+  }
+
+  Future<void> appendSharedPayloadToNote(NoteModel target, SharedPayload payload) async {
+    final fresh = await db.getNoteById(target.id) ?? target;
+    final existingDoc = NoteDocument.fromJsonString(fresh.contentJson);
+    final newBlocks = await _blocksFromSharedPayload(payload, fresh.id);
+    final merged = NoteDocument(blocks: [...existingDoc.blocks, ...newBlocks]);
+
+    final updated = fresh.copyWith(
+      contentJson: merged.toJsonString(),
+      plainText: merged.extractPlainText(),
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+      dirty: true,
+    );
+    await db.upsertNote(updated);
+    _filter = SidebarFilter.all;
+    _selectedNote = updated;
     await reload();
     unawaited(syncNow());
   }

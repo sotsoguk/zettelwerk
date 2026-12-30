@@ -1,7 +1,7 @@
 name: zettelwerk
 description: Offline-first Apple-Notes-inspired notes app with multi-user sync.
 publish_to: 'none'
-version: 0.1.2+3
+version: 0.2.0+4
 
 environment:
   sdk: ^3.6.0
@@ -24,6 +24,8 @@ dependencies:
   shared_preferences: ^2.3.3
   flutter_secure_storage: ^9.2.2
   intl: ^0.20.2
+  share_plus: ^10.1.4
+  pdf: ^3.11.3
 
 dev_dependencies:
   flutter_test:

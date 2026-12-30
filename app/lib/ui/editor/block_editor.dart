@@ -5,7 +5,9 @@ import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../models/entities.dart';
 import '../../models/note_block.dart';
+import '../../services/link_preview_service.dart';
 import '../../state/app_controller.dart';
+import '../dialogs/export_sheet.dart';
 
 class _EditorSnapshot {
   final String title;
@@ -468,16 +470,36 @@ class _BlockEditorState extends State<BlockEditor> {
       final label = labelCtrl.text.trim().isEmpty ? rawUrl : labelCtrl.text.trim();
       if (existing != null) {
         _updateBlock(existing.id, (b) => b.copyWith(text: label, url: rawUrl));
+        _fetchLinkPreviewForBlock(existing.id, rawUrl, autoFillLabel: labelCtrl.text.trim().isEmpty);
       } else {
-        _insertBlockAfter(
-          _activeIndex,
-          NoteBlock.create(type: BlockType.link, text: label, url: rawUrl),
-          focus: false,
-        );
+        final newBlock = NoteBlock.create(type: BlockType.link, text: label, url: rawUrl);
+        _insertBlockAfter(_activeIndex, newBlock, focus: false);
+        _fetchLinkPreviewForBlock(newBlock.id, rawUrl, autoFillLabel: labelCtrl.text.trim().isEmpty);
       }
     }
     labelCtrl.dispose();
     urlCtrl.dispose();
+  }
+
+  Future<void> _fetchLinkPreviewForBlock(
+    String blockId,
+    String url, {
+    bool autoFillLabel = false,
+  }) async {
+    final data = await LinkPreviewService.fetch(url);
+    if (!mounted || data == null) return;
+    _updateBlock(
+      blockId,
+      (b) => b.copyWith(
+        text: (autoFillLabel && data.title != null && data.title!.isNotEmpty)
+            ? data.title
+            : b.text,
+        previewTitle: data.title,
+        previewDescription: data.description,
+        previewImageUrl: data.imageUrl,
+      ),
+      recordUndo: false,
+    );
   }
 
   Future<void> _showAddTagDialog() async {
@@ -607,6 +629,8 @@ class _BlockEditorState extends State<BlockEditor> {
                                           widget.controller.togglePin(widget.note);
                                         case 'share':
                                           widget.onShare?.call();
+                                        case 'export':
+                                          showExportNoteSheet(context, widget.note);
                                         case 'todo_sort':
                                           _sortCompletedTodosToBottom();
                                         case 'todo_clear':
@@ -641,9 +665,18 @@ class _BlockEditorState extends State<BlockEditor> {
                                             dense: true,
                                             contentPadding: EdgeInsets.zero,
                                             leading: Icon(Icons.person_add_alt_1_outlined, size: 20),
-                                            title: Text('Teilen'),
+                                            title: Text('Mit Konto teilen'),
                                           ),
                                         ),
+                                      const PopupMenuItem(
+                                        value: 'export',
+                                        child: ListTile(
+                                          dense: true,
+                                          contentPadding: EdgeInsets.zero,
+                                          leading: Icon(Icons.ios_share_outlined, size: 20),
+                                          title: Text('Exportieren (TXT / MD / PDF)'),
+                                        ),
+                                      ),
                                       if (hasTodos && !readOnly) ...[
                                         const PopupMenuDivider(),
                                         const PopupMenuItem(
@@ -1268,6 +1301,11 @@ class _BlockEditorState extends State<BlockEditor> {
   Widget _buildLinkBlock(int index, NoteBlock block, bool readOnly) {
     final scheme = Theme.of(context).colorScheme;
     final url = block.url ?? '';
+    final host = Uri.tryParse(url)?.host ?? url;
+    final hasPreviewContent =
+        (block.previewDescription?.isNotEmpty == true) ||
+        (block.previewImageUrl?.isNotEmpty == true) ||
+        (block.previewTitle?.isNotEmpty == true && block.previewTitle != block.text);
 
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 6),
@@ -1277,41 +1315,146 @@ class _BlockEditorState extends State<BlockEditor> {
         borderRadius: BorderRadius.circular(10),
         side: BorderSide(color: scheme.outlineVariant),
       ),
-      child: ListTile(
-        leading: Icon(Icons.link_rounded, color: scheme.primary),
-        title: Text(
-          block.text.isEmpty ? url : block.text,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(color: scheme.primary, fontWeight: FontWeight.w600),
-        ),
-        subtitle: Text(
-          url,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 12),
-        ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
         onTap: () async {
           final uri = Uri.tryParse(url);
           if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http')) {
             await launchUrl(uri, mode: LaunchMode.externalApplication);
           }
         },
-        trailing: readOnly
-            ? const Icon(Icons.open_in_new, size: 18)
-            : Row(
-                mainAxisSize: MainAxisSize.min,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+              child: Row(
                 children: [
-                  IconButton(
-                    icon: const Icon(Icons.edit_outlined, size: 18),
-                    onPressed: () => _showInsertLinkDialog(existing: block),
+                  Icon(Icons.link_rounded, color: scheme.primary, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          block.text.isEmpty ? (block.previewTitle ?? url) : block.text,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: scheme.primary,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 14,
+                          ),
+                        ),
+                        Text(
+                          host,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: scheme.onSurface.withValues(alpha: 0.6),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline, size: 18),
-                    onPressed: () => _removeBlockAt(index),
+                  PopupMenuButton<String>(
+                    tooltip: 'Link-Optionen',
+                    icon: const Icon(Icons.more_vert, size: 19),
+                    onSelected: (action) {
+                      if (action == 'toggle_preview') {
+                        _updateBlock(
+                          block.id,
+                          (b) => b.copyWith(showPreview: !b.showPreview),
+                          recordUndo: false,
+                        );
+                      } else if (action == 'reload_preview') {
+                        _fetchLinkPreviewForBlock(block.id, url);
+                      } else if (action == 'edit') {
+                        _showInsertLinkDialog(existing: block);
+                      } else if (action == 'delete') {
+                        _removeBlockAt(index);
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: 'toggle_preview',
+                        child: Text(
+                          block.showPreview ? 'Vorschau ausblenden' : 'Vorschau einblenden',
+                        ),
+                      ),
+                      const PopupMenuItem(
+                        value: 'reload_preview',
+                        child: Text('Vorschau aktualisieren'),
+                      ),
+                      if (!readOnly) ...[
+                        const PopupMenuItem(value: 'edit', child: Text('Link bearbeiten')),
+                        PopupMenuItem(
+                          value: 'delete',
+                          child: Text('Löschen', style: TextStyle(color: scheme.error)),
+                        ),
+                      ],
+                    ],
                   ),
                 ],
               ),
+            ),
+            if (block.showPreview && hasPreviewContent)
+              Container(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerLowest,
+                  border: Border(top: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.6))),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (block.previewImageUrl != null && block.previewImageUrl!.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 10),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: Image.network(
+                            block.previewImageUrl!,
+                            width: 64,
+                            height: 64,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                          ),
+                        ),
+                      ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (block.previewTitle != null &&
+                              block.previewTitle!.isNotEmpty &&
+                              block.previewTitle != block.text)
+                            Text(
+                              block.previewTitle!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                            ),
+                          if (block.previewDescription != null &&
+                              block.previewDescription!.isNotEmpty)
+                            Text(
+                              block.previewDescription!,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: scheme.onSurface.withValues(alpha: 0.7),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

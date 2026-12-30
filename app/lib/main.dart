@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
 import 'data/local_db.dart';
+import 'services/share_receiver_service.dart';
 import 'services/sync_service.dart';
 import 'state/app_controller.dart';
 import 'ui/home_screen.dart';
@@ -21,6 +22,7 @@ class ZettelwerkBootstrapApp extends StatefulWidget {
 
 class _ZettelwerkBootstrapAppState extends State<ZettelwerkBootstrapApp> {
   late final AppController _controller;
+  late final ShareReceiverService _shareReceiver;
   StreamSubscription<Uri>? _linkSub;
   bool _ready = false;
   String? _initError;
@@ -32,6 +34,7 @@ class _ZettelwerkBootstrapAppState extends State<ZettelwerkBootstrapApp> {
       db: LocalDb(),
       sync: SyncService(),
     );
+    _shareReceiver = ShareReceiverService();
     _bootstrap();
   }
 
@@ -67,6 +70,7 @@ class _ZettelwerkBootstrapAppState extends State<ZettelwerkBootstrapApp> {
   @override
   void dispose() {
     _linkSub?.cancel();
+    _shareReceiver.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -119,7 +123,7 @@ class _ZettelwerkBootstrapAppState extends State<ZettelwerkBootstrapApp> {
             body: Center(child: CircularProgressIndicator()),
           );
         } else {
-          home = HomeScreen(controller: _controller);
+          home = HomeScreen(controller: _controller, shareReceiver: _shareReceiver);
         }
 
         return MaterialApp(

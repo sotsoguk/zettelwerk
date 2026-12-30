@@ -1,15 +1,20 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../models/entities.dart';
+import '../services/share_receiver_service.dart';
 import '../state/app_controller.dart';
+import 'dialogs/export_sheet.dart';
+import 'dialogs/receive_share_sheet.dart';
 import 'dialogs/settings_dialog.dart';
 import 'dialogs/share_dialog.dart';
 import 'editor/block_editor.dart';
 
 class HomeScreen extends StatefulWidget {
   final AppController controller;
+  final ShareReceiverService? shareReceiver;
 
-  const HomeScreen({super.key, required this.controller});
+  const HomeScreen({super.key, required this.controller, this.shareReceiver});
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -18,9 +23,28 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   final _searchCtrl = TextEditingController();
   final _dateFormat = DateFormat('dd.MM.yy HH:mm');
+  StreamSubscription<SharedPayload>? _shareSub;
+
+  @override
+  void initState() {
+    super.initState();
+    final receiver = widget.shareReceiver;
+    if (receiver != null) {
+      _shareSub = receiver.stream.listen((payload) {
+        if (!mounted) return;
+        showReceiveShareSheet(
+          context: context,
+          controller: widget.controller,
+          payload: payload,
+        );
+      });
+      unawaited(receiver.init());
+    }
+  }
 
   @override
   void dispose() {
+    _shareSub?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -150,6 +174,79 @@ class _HomeScreenState extends State<HomeScreen> {
         isFolder: false,
       ),
     );
+  }
+
+  Future<void> _showNoteContextMenu(NoteModel note) async {
+    final scheme = Theme.of(context).colorScheme;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(
+                note.isPinned ? Icons.push_pin : Icons.description_outlined,
+                color: scheme.primary,
+              ),
+              title: Text(
+                note.title.isEmpty ? 'Unbenannte Notiz' : note.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+            const Divider(height: 1),
+            if (note.isTrashed)
+              ListTile(
+                leading: const Icon(Icons.restore_from_trash),
+                title: const Text('Wiederherstellen'),
+                onTap: () => Navigator.pop(ctx, 'restore'),
+              )
+            else ...[
+              if (note.canWrite)
+                ListTile(
+                  leading: Icon(note.isPinned ? Icons.push_pin : Icons.push_pin_outlined),
+                  title: Text(note.isPinned ? 'Lösen' : 'Anpinnen'),
+                  onTap: () => Navigator.pop(ctx, 'pin'),
+                ),
+              if (note.permission == 'owner')
+                ListTile(
+                  leading: const Icon(Icons.person_add_alt_1_outlined),
+                  title: const Text('Mit Konto teilen'),
+                  onTap: () => Navigator.pop(ctx, 'share_account'),
+                ),
+              ListTile(
+                leading: const Icon(Icons.ios_share_outlined),
+                title: const Text('Teilen / Exportieren (TXT, MD, PDF)'),
+                onTap: () => Navigator.pop(ctx, 'export'),
+              ),
+              if (note.canWrite)
+                ListTile(
+                  leading: Icon(Icons.delete_outline, color: scheme.error),
+                  title: Text('Löschen', style: TextStyle(color: scheme.error)),
+                  onTap: () => Navigator.pop(ctx, 'delete'),
+                ),
+            ],
+            const SizedBox(height: 6),
+          ],
+        ),
+      ),
+    );
+
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'pin':
+        await widget.controller.togglePin(note);
+      case 'share_account':
+        _openShareNoteDialog(note);
+      case 'export':
+        await showExportNoteSheet(context, note);
+      case 'delete':
+        await widget.controller.trashNote(note);
+      case 'restore':
+        await widget.controller.restoreNote(note);
+    }
   }
 
   @override
@@ -591,75 +688,114 @@ class _HomeScreenState extends State<HomeScreen> {
                       style: TextStyle(color: scheme.onSurface.withValues(alpha: 0.5)),
                     ),
                   )
-                : ListView.separated(
+                : ReorderableListView.builder(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    buildDefaultDragHandles: false,
                     itemCount: ctrl.notes.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 2),
+                    onReorder: (oldIndex, newIndex) {
+                      if (ctrl.searchQuery.isEmpty && ctrl.filter != SidebarFilter.trash) {
+                        ctrl.reorderNotes(oldIndex, newIndex);
+                      }
+                    },
                     itemBuilder: (context, index) {
                       final note = ctrl.notes[index];
                       final isSelected = ctrl.selectedNote?.id == note.id;
                       final preview = note.plainText.replaceAll(RegExp(r'\s+'), ' ').trim();
                       final isShared =
                           note.isSharedWithMe || ctrl.sharedNoteIds.contains(note.id);
+                      final canReorder =
+                          ctrl.searchQuery.isEmpty && ctrl.filter != SidebarFilter.trash;
 
-                      return Material(
-                        color: isSelected ? scheme.primaryContainer : Colors.transparent,
-                        borderRadius: BorderRadius.circular(10),
-                        child: InkWell(
+                      return Padding(
+                        key: ValueKey(note.id),
+                        padding: const EdgeInsets.only(bottom: 2),
+                        child: Material(
+                          color: isSelected ? scheme.primaryContainer : Colors.transparent,
                           borderRadius: BorderRadius.circular(10),
-                          onTap: () => ctrl.selectNote(note),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    if (note.isPinned)
-                                      Padding(
-                                        padding: const EdgeInsets.only(right: 4),
-                                        child: Icon(Icons.push_pin, size: 14, color: scheme.primary),
-                                      ),
-                                    Expanded(
-                                      child: Text(
-                                        note.title.isEmpty ? 'Unbenannte Notiz' : note.title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w600,
-                                          fontSize: 14.5,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () => ctrl.selectNote(note),
+                            onLongPress: () => _showNoteContextMenu(note),
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(6, 10, 12, 10),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (canReorder)
+                                    ReorderableDragStartListener(
+                                      index: index,
+                                      child: Padding(
+                                        padding: const EdgeInsets.only(top: 2, right: 4),
+                                        child: Icon(
+                                          Icons.drag_indicator,
+                                          size: 16,
+                                          color: scheme.onSurface.withValues(alpha: 0.26),
                                         ),
                                       ),
+                                    )
+                                  else
+                                    const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            if (note.isPinned)
+                                              Padding(
+                                                padding: const EdgeInsets.only(right: 4),
+                                                child: Icon(
+                                                  Icons.push_pin,
+                                                  size: 14,
+                                                  color: scheme.primary,
+                                                ),
+                                              ),
+                                            Expanded(
+                                              child: Text(
+                                                note.title.isEmpty
+                                                    ? 'Unbenannte Notiz'
+                                                    : note.title,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontWeight: FontWeight.w600,
+                                                  fontSize: 14.5,
+                                                ),
+                                              ),
+                                            ),
+                                            if (isShared)
+                                              Icon(
+                                                Icons.people_outline,
+                                                size: 15,
+                                                color: scheme.primary,
+                                              ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          preview.isEmpty ? 'Kein weiterer Text' : preview,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            color: scheme.onSurface.withValues(alpha: 0.65),
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          _dateFormat.format(
+                                            DateTime.fromMillisecondsSinceEpoch(note.updatedAt),
+                                          ),
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: scheme.onSurface.withValues(alpha: 0.45),
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                    if (isShared)
-                                      Icon(
-                                        Icons.people_outline,
-                                        size: 15,
-                                        color: scheme.primary,
-                                      ),
-                                  ],
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  preview.isEmpty ? 'Kein weiterer Text' : preview,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    color: scheme.onSurface.withValues(alpha: 0.65),
                                   ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  _dateFormat.format(
-                                    DateTime.fromMillisecondsSinceEpoch(note.updatedAt),
-                                  ),
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: scheme.onSurface.withValues(alpha: 0.45),
-                                  ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                         ),

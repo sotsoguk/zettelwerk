@@ -33,7 +33,7 @@ class LocalDb {
 
     _db = await openDatabase(
       _dbPath!,
-      version: 1,
+      version: 2,
       onConfigure: (db) async {
         // Android's execSQL() throws if a PRAGMA returns a row, so use rawQuery.
         try {
@@ -71,6 +71,7 @@ class LocalDb {
             plain_text TEXT NOT NULL DEFAULT '',
             tags_json TEXT NOT NULL DEFAULT '[]',
             is_pinned INTEGER NOT NULL DEFAULT 0,
+            sort_order INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
             deleted_at INTEGER,
@@ -114,6 +115,15 @@ class LocalDb {
             PRIMARY KEY (note_id, user_id)
           );
         ''');
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          try {
+            await db.execute(
+              'ALTER TABLE notes ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;',
+            );
+          } catch (_) {}
+        }
       },
     );
 
@@ -256,7 +266,7 @@ class LocalDb {
       'notes',
       where: whereParts.join(' AND '),
       whereArgs: args,
-      orderBy: 'is_pinned DESC, updated_at DESC',
+      orderBy: 'is_pinned DESC, sort_order ASC, updated_at DESC',
     );
     var notes = rows.map(_noteFromMap).toList();
     if (tag != null && tag.isNotEmpty) {
@@ -289,6 +299,7 @@ class LocalDb {
           'plain_text': note.plainText,
           'tags_json': jsonEncode(note.tags),
           'is_pinned': note.isPinned ? 1 : 0,
+          'sort_order': note.sortOrder,
           'created_at': note.createdAt,
           'updated_at': note.updatedAt,
           'deleted_at': note.deletedAt,
@@ -423,6 +434,7 @@ class LocalDb {
       plainText: (r['plain_text'] as String?) ?? '',
       tags: tags,
       isPinned: (r['is_pinned'] as int?) == 1,
+      sortOrder: (r['sort_order'] as int?) ?? 0,
       createdAt: r['created_at'] as int,
       updatedAt: r['updated_at'] as int,
       deletedAt: r['deleted_at'] as int?,
