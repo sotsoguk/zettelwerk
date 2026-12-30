@@ -8,6 +8,7 @@ import '../models/entities.dart';
 class LocalDb {
   Database? _db;
   String? _dbPath;
+  bool _ftsAvailable = false;
 
   String? get dbPath => _dbPath;
 
@@ -34,8 +35,13 @@ class LocalDb {
       _dbPath!,
       version: 1,
       onConfigure: (db) async {
-        await db.execute('PRAGMA journal_mode = WAL;');
-        await db.execute('PRAGMA foreign_keys = ON;');
+        // Android's execSQL() throws if a PRAGMA returns a row, so use rawQuery.
+        try {
+          await db.rawQuery('PRAGMA journal_mode = WAL;');
+        } catch (_) {}
+        try {
+          await db.execute('PRAGMA foreign_keys = ON;');
+        } catch (_) {}
       },
       onCreate: (db, version) async {
         await db.execute('''
@@ -74,14 +80,18 @@ class LocalDb {
           );
         ''');
 
-        await db.execute('''
-          CREATE VIRTUAL TABLE notes_fts USING fts5(
-            note_id UNINDEXED,
-            title,
-            plain_text,
-            tags
-          );
-        ''');
+        try {
+          await db.execute('''
+            CREATE VIRTUAL TABLE notes_fts USING fts5(
+              note_id UNINDEXED,
+              title,
+              plain_text,
+              tags
+            );
+          ''');
+        } catch (_) {
+          // Some Android builds ship SQLite without FTS5; fallback to LIKE search.
+        }
 
         await db.execute('''
           CREATE TABLE folder_shares (
@@ -106,6 +116,16 @@ class LocalDb {
         ''');
       },
     );
+
+    // Detect whether notes_fts is available on this platform
+    try {
+      final res = await _db!.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'notes_fts'",
+      );
+      _ftsAvailable = res.isNotEmpty;
+    } catch (_) {
+      _ftsAvailable = false;
+    }
   }
 
   Database get _database {
@@ -120,7 +140,9 @@ class LocalDb {
     await _database.transaction((txn) async {
       await txn.delete('folder_shares');
       await txn.delete('note_shares');
-      await txn.delete('notes_fts');
+      if (_ftsAvailable) {
+        await txn.delete('notes_fts');
+      }
       await txn.delete('notes');
       await txn.delete('folders');
     });
@@ -180,22 +202,35 @@ class LocalDb {
   }) async {
     final q = searchQuery?.trim() ?? '';
     if (q.isNotEmpty) {
-      final terms = q
-          .split(RegExp(r'\s+'))
-          .where((t) => t.isNotEmpty)
-          .map((t) => '"${t.replaceAll('"', '')}"*')
-          .join(' AND ');
-      final rows = await _database.rawQuery(
-        '''
-        SELECT n.* FROM notes_fts fts
-        JOIN notes n ON n.id = fts.note_id
-        WHERE notes_fts MATCH ? AND n.deleted_at IS NULL
-        ORDER BY n.is_pinned DESC, n.updated_at DESC
-        LIMIT 100
-        ''',
-        [terms],
-      );
-      return rows.map(_noteFromMap).toList();
+      if (_ftsAvailable) {
+        final terms = q
+            .split(RegExp(r'\s+'))
+            .where((t) => t.isNotEmpty)
+            .map((t) => '"${t.replaceAll('"', '')}"*')
+            .join(' AND ');
+        final rows = await _database.rawQuery(
+          '''
+          SELECT n.* FROM notes_fts fts
+          JOIN notes n ON n.id = fts.note_id
+          WHERE notes_fts MATCH ? AND n.deleted_at IS NULL
+          ORDER BY n.is_pinned DESC, n.updated_at DESC
+          LIMIT 100
+          ''',
+          [terms],
+        );
+        return rows.map(_noteFromMap).toList();
+      } else {
+        final pattern = '%$q%';
+        final rows = await _database.query(
+          'notes',
+          where:
+              'deleted_at IS NULL AND (title LIKE ? OR plain_text LIKE ? OR tags_json LIKE ?)',
+          whereArgs: [pattern, pattern, pattern],
+          orderBy: 'is_pinned DESC, updated_at DESC',
+          limit: 100,
+        );
+        return rows.map(_noteFromMap).toList();
+      }
     }
 
     final whereParts = <String>[];
@@ -264,14 +299,16 @@ class LocalDb {
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
 
-      await txn.delete('notes_fts', where: 'note_id = ?', whereArgs: [note.id]);
-      if (note.deletedAt == null) {
-        await txn.insert('notes_fts', {
-          'note_id': note.id,
-          'title': note.title,
-          'plain_text': note.plainText,
-          'tags': note.tags.join(' '),
-        });
+      if (_ftsAvailable) {
+        await txn.delete('notes_fts', where: 'note_id = ?', whereArgs: [note.id]);
+        if (note.deletedAt == null) {
+          await txn.insert('notes_fts', {
+            'note_id': note.id,
+            'title': note.title,
+            'plain_text': note.plainText,
+            'tags': note.tags.join(' '),
+          });
+        }
       }
     });
   }

@@ -7,34 +7,46 @@ import 'state/app_controller.dart';
 import 'ui/home_screen.dart';
 import 'ui/theme.dart';
 
-Future<void> main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-
-  final controller = AppController(
-    db: LocalDb(),
-    sync: SyncService(),
-  );
-  await controller.init();
-
-  runApp(ZettelwerkApp(controller: controller));
+  runApp(const ZettelwerkBootstrapApp());
 }
 
-class ZettelwerkApp extends StatefulWidget {
-  final AppController controller;
-
-  const ZettelwerkApp({super.key, required this.controller});
+class ZettelwerkBootstrapApp extends StatefulWidget {
+  const ZettelwerkBootstrapApp({super.key});
 
   @override
-  State<ZettelwerkApp> createState() => _ZettelwerkAppState();
+  State<ZettelwerkBootstrapApp> createState() => _ZettelwerkBootstrapAppState();
 }
 
-class _ZettelwerkAppState extends State<ZettelwerkApp> {
+class _ZettelwerkBootstrapAppState extends State<ZettelwerkBootstrapApp> {
+  late final AppController _controller;
   StreamSubscription<Uri>? _linkSub;
+  bool _ready = false;
+  String? _initError;
 
   @override
   void initState() {
     super.initState();
-    _initDeepLinks();
+    _controller = AppController(
+      db: LocalDb(),
+      sync: SyncService(),
+    );
+    _bootstrap();
+  }
+
+  Future<void> _bootstrap() async {
+    try {
+      await _controller.init();
+      unawaited(_initDeepLinks());
+      if (mounted) {
+        setState(() => _ready = true);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _initError = e.toString());
+      }
+    }
   }
 
   Future<void> _initDeepLinks() async {
@@ -42,34 +54,81 @@ class _ZettelwerkAppState extends State<ZettelwerkApp> {
       final appLinks = AppLinks();
       final initial = await appLinks.getInitialLink();
       if (initial != null) {
-        unawaited(widget.controller.handleDeepLink(initial));
+        unawaited(_controller.handleDeepLink(initial));
       }
       _linkSub = appLinks.uriLinkStream.listen((uri) {
-        unawaited(widget.controller.handleDeepLink(uri));
+        unawaited(_controller.handleDeepLink(uri));
       });
     } catch (_) {
-      // Ignore if platform link plugin is unavailable in tests
+      // Ignore if platform link plugin is unavailable
     }
   }
 
   @override
   void dispose() {
     _linkSub?.cancel();
+    _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.controller,
+      listenable: _controller,
       builder: (context, _) {
+        Widget home;
+        if (_initError != null) {
+          home = Scaffold(
+            body: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.error_outline, size: 48, color: Colors.red),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Zettelwerk konnte nicht gestartet werden',
+                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _initError!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      onPressed: () {
+                        setState(() {
+                          _initError = null;
+                          _ready = false;
+                        });
+                        _bootstrap();
+                      },
+                      child: const Text('Erneut versuchen'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        } else if (!_ready) {
+          home = const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        } else {
+          home = HomeScreen(controller: _controller);
+        }
+
         return MaterialApp(
           title: 'Zettelwerk',
           debugShowCheckedModeBanner: false,
           theme: ZettelTheme.light(),
           darkTheme: ZettelTheme.dark(),
-          themeMode: widget.controller.themeMode,
-          home: HomeScreen(controller: widget.controller),
+          themeMode: _controller.themeMode,
+          home: home,
         );
       },
     );
