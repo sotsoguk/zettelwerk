@@ -1,0 +1,20 @@
+services:
+  zettelwerk:
+    build: .
+    image: ghcr.io/sotsoguk/zettelwerk-server:latest
+    container_name: zettelwerk-server
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      - PORT=8787
+      - DATA_DIR=/data
+      # Set a strong random secret (e.g. `openssl rand -hex 32`)
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env or Unraid template}
+      # Set to false after creating accounts for you and your partner
+      - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-true}
+      # Optional: comma-separated list of allowed CORS origins (not needed for native apps)
+      - CORS_ORIGINS=${CORS_ORIGINS:-}
+    volumes:
+      # On Unraid, e.g. /mnt/user/appdata/zettelwerk:/data
+      - ./data:/data

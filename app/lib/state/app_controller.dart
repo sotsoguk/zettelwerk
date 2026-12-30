@@ -1,0 +1,475 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
+import '../data/local_db.dart';
+import '../models/entities.dart';
+import '../models/note_block.dart';
+import '../services/sync_service.dart';
+
+const _uuid = Uuid();
+
+enum SidebarFilter {
+  all,
+  pinned,
+  sharedWithMe,
+  folder,
+  trash,
+}
+
+class AppController extends ChangeNotifier {
+  final LocalDb db;
+  final SyncService sync;
+
+  AppController({required this.db, required this.sync});
+
+  static const _kThemeMode = 'zw_theme_mode';
+
+  ThemeMode _themeMode = ThemeMode.system;
+  SidebarFilter _filter = SidebarFilter.all;
+  String? _selectedFolderId;
+  String? _selectedTag;
+  String _searchQuery = '';
+
+  List<FolderModel> _folders = [];
+  List<NoteModel> _notes = [];
+  NoteModel? _selectedNote;
+  Set<String> _sharedFolderIds = {};
+  Set<String> _sharedNoteIds = {};
+
+  SyncConnectionState _syncState = SyncConnectionState.offline;
+  String? _lastSyncError;
+  bool _isSyncing = false;
+  Timer? _autoSaveTimer;
+
+  ThemeMode get themeMode => _themeMode;
+  SidebarFilter get filter => _filter;
+  String? get selectedFolderId => _selectedFolderId;
+  String? get selectedTag => _selectedTag;
+  String get searchQuery => _searchQuery;
+  List<FolderModel> get folders => _folders;
+  List<NoteModel> get notes => _notes;
+  NoteModel? get selectedNote => _selectedNote;
+  Set<String> get sharedFolderIds => _sharedFolderIds;
+  Set<String> get sharedNoteIds => _sharedNoteIds;
+  SyncConnectionState get syncState => _syncState;
+  String? get lastSyncError => _lastSyncError;
+  UserAccount? get currentUser => sync.currentUser;
+  bool get isAuthenticated => sync.isAuthenticated;
+
+  String get _localOwnerId => sync.currentUser?.id ?? 'local-user';
+
+  List<String> get allTags {
+    final set = <String>{};
+    for (final n in _notes) {
+      set.addAll(n.tags);
+    }
+    final list = set.toList()..sort();
+    return list;
+  }
+
+  Future<void> init({String? overrideDbPath}) async {
+    await db.init(overridePath: overrideDbPath);
+    await sync.init();
+
+    final prefs = await SharedPreferences.getInstance();
+    final modeStr = prefs.getString(_kThemeMode);
+    if (modeStr == 'light') _themeMode = ThemeMode.light;
+    if (modeStr == 'dark') _themeMode = ThemeMode.dark;
+
+    sync.onRemoteChange = (_) => syncNow();
+    sync.onConnectionStateChanged = (state) {
+      _syncState = state;
+      notifyListeners();
+    };
+
+    await _ensureDefaultLocalFolder();
+    await reload();
+
+    if (sync.isAuthenticated) {
+      sync.connectWebSocket();
+      unawaited(syncNow());
+    }
+  }
+
+  Future<void> _ensureDefaultLocalFolder() async {
+    final existing = await db.getFolders();
+    if (existing.isEmpty) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final defaultFolder = FolderModel(
+        id: _uuid.v4(),
+        ownerId: _localOwnerId,
+        name: 'Notizen',
+        icon: 'folder',
+        sortOrder: 0,
+        updatedAt: now,
+        dirty: sync.isAuthenticated,
+      );
+      await db.upsertFolder(defaultFolder);
+
+      // Create a helpful welcome note on first launch
+      final welcomeDoc = NoteDocument(blocks: [
+        NoteBlock.create(
+          type: BlockType.heading2,
+          text: 'Willkommen bei Zettelwerk',
+        ),
+        NoteBlock.create(
+          type: BlockType.paragraph,
+          text:
+              'Deine schnelle, lokale Notiz-App im Apple-Notes-Stil — mit Synchronisation über dein NAS.',
+        ),
+        NoteBlock.create(type: BlockType.todo, text: 'Eigenes Konto & NAS-Server in den Einstellungen verbinden'),
+        NoteBlock.create(type: BlockType.todo, text: 'Gemeinsamen Ordner anlegen und teilen'),
+        NoteBlock.create(type: BlockType.bullet, text: 'Verschachtelte Listen (Tab / Shift+Tab)'),
+        NoteBlock.create(type: BlockType.bullet, text: 'Unterpunkt einrücken', indent: 1),
+        NoteBlock.create(type: BlockType.table, rows: [
+          ['Feature', 'Status'],
+          ['Tabellen & Bilder', 'Bereit'],
+          ['Multi-User Sync', 'Bereit'],
+        ]),
+      ]);
+      final welcomeNote = NoteModel(
+        id: _uuid.v4(),
+        ownerId: _localOwnerId,
+        folderId: defaultFolder.id,
+        title: 'Erste Schritte',
+        contentJson: welcomeDoc.toJsonString(),
+        plainText: welcomeDoc.extractPlainText(),
+        tags: const ['start'],
+        isPinned: true,
+        createdAt: now,
+        updatedAt: now,
+        dirty: sync.isAuthenticated,
+      );
+      await db.upsertNote(welcomeNote);
+    }
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    _themeMode = mode;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kThemeMode, mode.name);
+  }
+
+  Future<void> reload() async {
+    _folders = await db.getFolders();
+    _sharedFolderIds = await db.getSharedFolderIds();
+    _sharedNoteIds = await db.getSharedNoteIds();
+
+    _notes = await db.getNotes(
+      folderId: _filter == SidebarFilter.folder ? _selectedFolderId : null,
+      onlyPinned: _filter == SidebarFilter.pinned,
+      onlySharedWithMe: _filter == SidebarFilter.sharedWithMe,
+      onlyTrash: _filter == SidebarFilter.trash,
+      tag: _selectedTag,
+      searchQuery: _searchQuery,
+    );
+
+    if (_selectedNote != null) {
+      final refreshed = await db.getNoteById(_selectedNote!.id);
+      _selectedNote = refreshed;
+    }
+    notifyListeners();
+  }
+
+  Future<void> selectFilter(SidebarFilter filter, {String? folderId}) async {
+    _filter = filter;
+    _selectedFolderId = folderId;
+    _selectedTag = null;
+    await reload();
+  }
+
+  Future<void> selectTag(String? tag) async {
+    _selectedTag = tag;
+    await reload();
+  }
+
+  Future<void> setSearchQuery(String query) async {
+    _searchQuery = query;
+    await reload();
+  }
+
+  void selectNote(NoteModel? note) {
+    _selectedNote = note;
+    notifyListeners();
+  }
+
+  Future<FolderModel> createFolder(String name, {String icon = 'folder'}) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final folder = FolderModel(
+      id: _uuid.v4(),
+      ownerId: _localOwnerId,
+      name: name.trim(),
+      icon: icon,
+      sortOrder: _folders.length,
+      updatedAt: now,
+      dirty: true,
+    );
+    await db.upsertFolder(folder);
+    await reload();
+    unawaited(syncNow());
+    return folder;
+  }
+
+  Future<void> renameFolder(FolderModel folder, String newName) async {
+    if (!folder.canWrite || newName.trim().isEmpty) return;
+    final updated = folder.copyWith(
+      name: newName.trim(),
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+      dirty: true,
+    );
+    await db.upsertFolder(updated);
+    await reload();
+    unawaited(syncNow());
+  }
+
+  Future<void> deleteFolder(FolderModel folder) async {
+    if (folder.permission != 'owner') return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final deleted = folder.copyWith(
+      deletedAt: now,
+      updatedAt: now,
+      dirty: true,
+    );
+    await db.upsertFolder(deleted);
+    if (_selectedFolderId == folder.id) {
+      _filter = SidebarFilter.all;
+      _selectedFolderId = null;
+    }
+    await reload();
+    unawaited(syncNow());
+  }
+
+  Future<NoteModel> createNote({
+    String title = '',
+    String? initialBody,
+    String? folderId,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final targetFolderId = folderId ??
+        (_filter == SidebarFilter.folder
+            ? _selectedFolderId
+            : (_folders.isNotEmpty ? _folders.first.id : null));
+
+    final doc = (initialBody != null && initialBody.trim().isNotEmpty)
+        ? NoteDocument.fromPlainText(initialBody)
+        : NoteDocument.empty();
+
+    final note = NoteModel(
+      id: _uuid.v4(),
+      ownerId: _localOwnerId,
+      folderId: targetFolderId,
+      title: title,
+      contentJson: doc.toJsonString(),
+      plainText: doc.extractPlainText(),
+      tags: const [],
+      isPinned: false,
+      createdAt: now,
+      updatedAt: now,
+      dirty: true,
+    );
+
+    await db.upsertNote(note);
+    _selectedNote = note;
+    if (_filter == SidebarFilter.trash) {
+      _filter = SidebarFilter.all;
+    }
+    await reload();
+    unawaited(syncNow());
+    return note;
+  }
+
+  void updateActiveNoteDebounced({
+    required NoteModel note,
+    String? title,
+    NoteDocument? document,
+    List<String>? tags,
+  }) {
+    if (!note.canWrite) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final updated = note.copyWith(
+      title: title ?? note.title,
+      contentJson: document?.toJsonString() ?? note.contentJson,
+      plainText: document?.extractPlainText() ?? note.plainText,
+      tags: tags ?? note.tags,
+      updatedAt: now,
+      dirty: true,
+    );
+    _selectedNote = updated;
+    final idx = _notes.indexWhere((n) => n.id == updated.id);
+    if (idx != -1) {
+      _notes[idx] = updated;
+    }
+    notifyListeners();
+
+    _autoSaveTimer?.cancel();
+    _autoSaveTimer = Timer(const Duration(milliseconds: 350), () async {
+      await db.upsertNote(updated);
+      unawaited(syncNow());
+    });
+  }
+
+  Future<void> togglePin(NoteModel note) async {
+    if (!note.canWrite) return;
+    final updated = note.copyWith(
+      isPinned: !note.isPinned,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+      dirty: true,
+    );
+    await db.upsertNote(updated);
+    await reload();
+    unawaited(syncNow());
+  }
+
+  Future<void> moveNoteToFolder(NoteModel note, String? folderId) async {
+    if (!note.canWrite) return;
+    final updated = note.copyWith(
+      folderId: folderId,
+      clearFolderId: folderId == null,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+      dirty: true,
+    );
+    await db.upsertNote(updated);
+    await reload();
+    unawaited(syncNow());
+  }
+
+  Future<void> trashNote(NoteModel note) async {
+    if (!note.canWrite) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final updated = note.copyWith(
+      deletedAt: now,
+      updatedAt: now,
+      dirty: true,
+    );
+    await db.upsertNote(updated);
+    if (_selectedNote?.id == note.id) {
+      _selectedNote = null;
+    }
+    await reload();
+    unawaited(syncNow());
+  }
+
+  Future<void> restoreNote(NoteModel note) async {
+    if (!note.canWrite) return;
+    final updated = note.copyWith(
+      clearDeletedAt: true,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+      dirty: true,
+    );
+    await db.upsertNote(updated);
+    await reload();
+    unawaited(syncNow());
+  }
+
+  Future<void> handleDeepLink(Uri uri) async {
+    if (uri.scheme != 'zettelwerk') return;
+    if (uri.host == 'note' && uri.pathSegments.isNotEmpty) {
+      final id = uri.pathSegments.first;
+      final note = await db.getNoteById(id);
+      if (note != null) {
+        _filter = SidebarFilter.all;
+        _selectedNote = note;
+        await reload();
+      }
+    } else if (uri.host == 'new') {
+      final title = uri.queryParameters['title'] ?? '';
+      final body = uri.queryParameters['body'] ?? '';
+      await createNote(title: title, initialBody: body);
+    }
+  }
+
+  Future<String?> uploadImageForNote(File file, String noteId) async {
+    if (!sync.isAuthenticated) return null;
+    return sync.uploadImage(file, noteId: noteId);
+  }
+
+  Future<void> loginAndSync({
+    required String serverUrl,
+    required String username,
+    required String password,
+  }) async {
+    await sync.login(serverUrl: serverUrl, username: username, password: password);
+    await db.clearAllData();
+    sync.connectWebSocket();
+    await syncNow();
+  }
+
+  Future<void> registerAndSync({
+    required String serverUrl,
+    required String username,
+    required String displayName,
+    required String password,
+  }) async {
+    await sync.register(
+      serverUrl: serverUrl,
+      username: username,
+      displayName: displayName,
+      password: password,
+    );
+    sync.connectWebSocket();
+    await syncNow();
+  }
+
+  Future<void> logout({bool allDevices = false}) async {
+    await sync.logout(allDevices: allDevices);
+    await db.clearAllData();
+    _selectedNote = null;
+    await _ensureDefaultLocalFolder();
+    await reload();
+  }
+
+  Future<void> syncNow() async {
+    if (!sync.isAuthenticated || _isSyncing) return;
+    _isSyncing = true;
+    _syncState = SyncConnectionState.syncing;
+    _lastSyncError = null;
+    notifyListeners();
+
+    try {
+      final dirtyFolders = await db.getDirtyFolders();
+      final dirtyNotes = await db.getDirtyNotes();
+      if (dirtyFolders.isNotEmpty || dirtyNotes.isNotEmpty) {
+        final pushRes = await sync.pushDirty(folders: dirtyFolders, notes: dirtyNotes);
+        for (final f in (pushRes['acceptedFolders'] as List? ?? const [])) {
+          final m = f as Map<String, dynamic>;
+          await db.markFolderSynced(m['id'] as String, (m['version'] as num).toInt());
+        }
+        for (final n in (pushRes['acceptedNotes'] as List? ?? const [])) {
+          final m = n as Map<String, dynamic>;
+          await db.markNoteSynced(m['id'] as String, (m['version'] as num).toInt());
+        }
+      }
+
+      final pulled = await sync.pullDelta();
+      for (final f in pulled.folders) {
+        await db.upsertFolder(f);
+      }
+      for (final n in pulled.notes) {
+        await db.upsertNote(n);
+      }
+      await db.replaceShares(
+        folderShares: pulled.folderShares,
+        noteShares: pulled.noteShares,
+      );
+
+      _syncState = SyncConnectionState.connected;
+      await reload();
+    } catch (e) {
+      _syncState = SyncConnectionState.error;
+      _lastSyncError = e.toString().replaceFirst('Exception: ', '');
+      notifyListeners();
+    } finally {
+      _isSyncing = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _autoSaveTimer?.cancel();
+    sync.dispose();
+    super.dispose();
+  }
+}

@@ -1,0 +1,243 @@
+import 'dart:convert';
+import 'package:uuid/uuid.dart';
+
+const _uuid = Uuid();
+
+enum BlockType {
+  paragraph,
+  heading1,
+  heading2,
+  heading3,
+  bullet,
+  numbered,
+  todo,
+  quote,
+  divider,
+  image,
+  table,
+  link;
+
+  static BlockType fromString(String value) {
+    return BlockType.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => BlockType.paragraph,
+    );
+  }
+}
+
+class NoteBlock {
+  final String id;
+  final BlockType type;
+  final String text;
+  final int indent;
+  final bool checked;
+  final bool bold;
+  final bool italic;
+  final bool underline;
+  final bool strikethrough;
+  final bool highlight;
+  final bool code;
+  final String? url;
+  final String? mediaId;
+  final String? localImagePath;
+  final List<List<String>> rows;
+
+  const NoteBlock({
+    required this.id,
+    this.type = BlockType.paragraph,
+    this.text = '',
+    this.indent = 0,
+    this.checked = false,
+    this.bold = false,
+    this.italic = false,
+    this.underline = false,
+    this.strikethrough = false,
+    this.highlight = false,
+    this.code = false,
+    this.url,
+    this.mediaId,
+    this.localImagePath,
+    this.rows = const [],
+  });
+
+  factory NoteBlock.create({
+    BlockType type = BlockType.paragraph,
+    String text = '',
+    int indent = 0,
+    bool checked = false,
+    String? url,
+    String? mediaId,
+    String? localImagePath,
+    List<List<String>>? rows,
+  }) {
+    return NoteBlock(
+      id: _uuid.v4(),
+      type: type,
+      text: text,
+      indent: indent.clamp(0, 5),
+      checked: checked,
+      url: url,
+      mediaId: mediaId,
+      localImagePath: localImagePath,
+      rows: rows ??
+          (type == BlockType.table
+              ? [
+                  ['Spalte 1', 'Spalte 2'],
+                  ['', ''],
+                ]
+              : const []),
+    );
+  }
+
+  NoteBlock copyWith({
+    BlockType? type,
+    String? text,
+    int? indent,
+    bool? checked,
+    bool? bold,
+    bool? italic,
+    bool? underline,
+    bool? strikethrough,
+    bool? highlight,
+    bool? code,
+    String? url,
+    String? mediaId,
+    String? localImagePath,
+    List<List<String>>? rows,
+  }) {
+    return NoteBlock(
+      id: id,
+      type: type ?? this.type,
+      text: text ?? this.text,
+      indent: (indent ?? this.indent).clamp(0, 5),
+      checked: checked ?? this.checked,
+      bold: bold ?? this.bold,
+      italic: italic ?? this.italic,
+      underline: underline ?? this.underline,
+      strikethrough: strikethrough ?? this.strikethrough,
+      highlight: highlight ?? this.highlight,
+      code: code ?? this.code,
+      url: url ?? this.url,
+      mediaId: mediaId ?? this.mediaId,
+      localImagePath: localImagePath ?? this.localImagePath,
+      rows: rows ?? this.rows,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'type': type.name,
+      'text': text,
+      if (indent > 0) 'indent': indent,
+      if (checked) 'checked': checked,
+      if (bold) 'bold': bold,
+      if (italic) 'italic': italic,
+      if (underline) 'underline': underline,
+      if (strikethrough) 'strikethrough': strikethrough,
+      if (highlight) 'highlight': highlight,
+      if (code) 'code': code,
+      if (url != null) 'url': url,
+      if (mediaId != null) 'mediaId': mediaId,
+      if (localImagePath != null) 'localImagePath': localImagePath,
+      if (rows.isNotEmpty) 'rows': rows,
+    };
+  }
+
+  factory NoteBlock.fromJson(Map<String, dynamic> json) {
+    final rawRows = json['rows'];
+    final parsedRows = <List<String>>[];
+    if (rawRows is List) {
+      for (final row in rawRows) {
+        if (row is List) {
+          parsedRows.add(row.map((e) => e?.toString() ?? '').toList());
+        }
+      }
+    }
+
+    return NoteBlock(
+      id: (json['id'] as String?) ?? _uuid.v4(),
+      type: BlockType.fromString((json['type'] as String?) ?? 'paragraph'),
+      text: (json['text'] as String?) ?? '',
+      indent: ((json['indent'] as num?)?.toInt() ?? 0).clamp(0, 5),
+      checked: json['checked'] == true,
+      bold: json['bold'] == true,
+      italic: json['italic'] == true,
+      underline: json['underline'] == true,
+      strikethrough: json['strikethrough'] == true,
+      highlight: json['highlight'] == true,
+      code: json['code'] == true,
+      url: json['url'] as String?,
+      mediaId: json['mediaId'] as String?,
+      localImagePath: json['localImagePath'] as String?,
+      rows: parsedRows,
+    );
+  }
+}
+
+class NoteDocument {
+  final int version;
+  final List<NoteBlock> blocks;
+
+  const NoteDocument({this.version = 1, required this.blocks});
+
+  factory NoteDocument.empty() {
+    return NoteDocument(blocks: [NoteBlock.create()]);
+  }
+
+  factory NoteDocument.fromPlainText(String text) {
+    final lines = text.split('\n');
+    if (lines.isEmpty) return NoteDocument.empty();
+    return NoteDocument(
+      blocks: lines.map((line) => NoteBlock.create(text: line)).toList(),
+    );
+  }
+
+  String toJsonString() {
+    return jsonEncode({
+      'version': version,
+      'blocks': blocks.map((b) => b.toJson()).toList(),
+    });
+  }
+
+  factory NoteDocument.fromJsonString(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic> && decoded['blocks'] is List) {
+        final list = (decoded['blocks'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(NoteBlock.fromJson)
+            .toList();
+        return NoteDocument(
+          version: (decoded['version'] as num?)?.toInt() ?? 1,
+          blocks: list.isEmpty ? [NoteBlock.create()] : list,
+        );
+      }
+    } catch (_) {
+      // Fallback to plain text paragraph
+    }
+    return NoteDocument.empty();
+  }
+
+  String extractPlainText() {
+    final buffer = StringBuffer();
+    for (final block in blocks) {
+      if (block.type == BlockType.table) {
+        for (final row in block.rows) {
+          final joined = row.where((c) => c.trim().isNotEmpty).join(' | ');
+          if (joined.isNotEmpty) {
+            buffer.writeln(joined);
+          }
+        }
+      } else if (block.type == BlockType.link) {
+        final label = block.text.trim();
+        final link = block.url?.trim() ?? '';
+        if (label.isNotEmpty) buffer.writeln(label);
+        if (link.isNotEmpty) buffer.writeln(link);
+      } else if (block.text.trim().isNotEmpty) {
+        buffer.writeln(block.text.trim());
+      }
+    }
+    return buffer.toString().trim();
+  }
+}

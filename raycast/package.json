@@ -1,0 +1,49 @@
+{
+  "$schema": "https://www.raycast.com/schemas/extension.json",
+  "name": "zettelwerk",
+  "title": "Zettelwerk",
+  "description": "Search and capture Zettelwerk notes instantly on macOS and Windows via local SQLite FTS5 and zettelwerk:// deep links.",
+  "icon": "icon.png",
+  "author": "sotsoguk",
+  "categories": ["Productivity"],
+  "license": "MIT",
+  "platforms": ["macOS", "Windows"],
+  "preferences": [
+    {
+      "name": "dbPath",
+      "type": "textfield",
+      "required": false,
+      "title": "Custom Database Path",
+      "description": "Optional override for zettelwerk.db (auto-detected on macOS & Windows by default)."
+    }
+  ],
+  "commands": [
+    {
+      "name": "search-notes",
+      "title": "Search Notes",
+      "description": "Full-text search your local Zettelwerk notes (works offline)",
+      "mode": "view"
+    },
+    {
+      "name": "quick-note",
+      "title": "Quick Note",
+      "description": "Create a new Zettelwerk note immediately",
+      "mode": "view"
+    }
+  ],
+  "dependencies": {
+    "@raycast/api": "^1.85.0",
+    "@raycast/utils": "^1.17.0"
+  },
+  "devDependencies": {
+    "@raycast/eslint-config": "^1.0.11",
+    "@types/node": "^22.0.0",
+    "@types/react": "^18.3.0",
+    "typescript": "^5.7.2"
+  },
+  "scripts": {
+    "build": "ray build -e dist",
+    "dev": "ray develop",
+    "lint": "ray lint"
+  }
+}
