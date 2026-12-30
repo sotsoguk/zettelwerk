@@ -7,6 +7,13 @@ import '../../models/entities.dart';
 import '../../models/note_block.dart';
 import '../../state/app_controller.dart';
 
+class _EditorSnapshot {
+  final String title;
+  final List<NoteBlock> blocks;
+
+  const _EditorSnapshot(this.title, this.blocks);
+}
+
 class BlockEditor extends StatefulWidget {
   final NoteModel note;
   final AppController controller;
@@ -26,6 +33,8 @@ class BlockEditor extends StatefulWidget {
 }
 
 class _BlockEditorState extends State<BlockEditor> {
+  static const int _maxHistory = 80;
+
   late TextEditingController _titleController;
   late List<NoteBlock> _blocks;
   final Map<String, TextEditingController> _blockControllers = {};
@@ -33,6 +42,13 @@ class _BlockEditorState extends State<BlockEditor> {
   final Map<String, Future<Uint8List?>> _mediaFutures = {};
   String? _activeBlockId;
   final ImagePicker _imagePicker = ImagePicker();
+
+  final List<_EditorSnapshot> _undoStack = [];
+  final List<_EditorSnapshot> _redoStack = [];
+  int _lastTypingSnapshotMs = 0;
+
+  bool get _canUndo => _undoStack.isNotEmpty;
+  bool get _canRedo => _redoStack.isNotEmpty;
 
   @override
   void initState() {
@@ -45,10 +61,10 @@ class _BlockEditorState extends State<BlockEditor> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.note.id != widget.note.id) {
       _disposeBlockControllers();
+      _undoStack.clear();
+      _redoStack.clear();
       _loadFromNote(widget.note);
-    } else if (oldWidget.note.version != widget.note.version &&
-        !widget.note.dirty) {
-      // Remote sync updated this note
+    } else if (oldWidget.note.version != widget.note.version && !widget.note.dirty) {
       _disposeBlockControllers();
       _loadFromNote(widget.note);
     }
@@ -84,6 +100,70 @@ class _BlockEditorState extends State<BlockEditor> {
   void dispose() {
     _disposeBlockControllers();
     super.dispose();
+  }
+
+  List<NoteBlock> _cloneBlocks(List<NoteBlock> source) {
+    return source
+        .map((b) => b.copyWith(rows: b.rows.map((r) => List<String>.from(r)).toList()))
+        .toList();
+  }
+
+  void _recordUndoSnapshot({bool coalesceTyping = false}) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (coalesceTyping && now - _lastTypingSnapshotMs < 900 && _undoStack.isNotEmpty) {
+      return;
+    }
+    _lastTypingSnapshotMs = now;
+    _undoStack.add(_EditorSnapshot(_titleController.text, _cloneBlocks(_blocks)));
+    if (_undoStack.length > _maxHistory) {
+      _undoStack.removeAt(0);
+    }
+    _redoStack.clear();
+  }
+
+  void _applySnapshot(_EditorSnapshot snap) {
+    _titleController.value = TextEditingValue(
+      text: snap.title,
+      selection: TextSelection.collapsed(offset: snap.title.length),
+    );
+    _blocks = _cloneBlocks(snap.blocks);
+    if (_blocks.isEmpty) {
+      _blocks = [NoteBlock.create()];
+    }
+    final validIds = _blocks.map((b) => b.id).toSet();
+    final staleIds = _blockControllers.keys.where((id) => !validIds.contains(id)).toList();
+    for (final id in staleIds) {
+      _blockControllers.remove(id)?.dispose();
+      _focusNodes.remove(id)?.dispose();
+    }
+    for (final b in _blocks) {
+      final ctrl = _ensureControllerFor(b);
+      if (ctrl.text != b.text) {
+        ctrl.value = TextEditingValue(
+          text: b.text,
+          selection: TextSelection.collapsed(offset: b.text.length),
+        );
+      }
+    }
+    if (!validIds.contains(_activeBlockId)) {
+      _activeBlockId = _blocks.first.id;
+    }
+    setState(() {});
+    _commitChanges();
+  }
+
+  void _undo() {
+    if (!_canUndo) return;
+    _redoStack.add(_EditorSnapshot(_titleController.text, _cloneBlocks(_blocks)));
+    final prev = _undoStack.removeLast();
+    _applySnapshot(prev);
+  }
+
+  void _redo() {
+    if (!_canRedo) return;
+    _undoStack.add(_EditorSnapshot(_titleController.text, _cloneBlocks(_blocks)));
+    final next = _redoStack.removeLast();
+    _applySnapshot(next);
   }
 
   TextEditingController _ensureControllerFor(NoteBlock block) {
@@ -127,9 +207,10 @@ class _BlockEditorState extends State<BlockEditor> {
     );
   }
 
-  void _updateBlock(String id, NoteBlock Function(NoteBlock) transform) {
+  void _updateBlock(String id, NoteBlock Function(NoteBlock) transform, {bool recordUndo = true}) {
     final idx = _blocks.indexWhere((b) => b.id == id);
     if (idx == -1) return;
+    if (recordUndo) _recordUndoSnapshot();
     setState(() {
       _blocks[idx] = transform(_blocks[idx]);
     });
@@ -137,6 +218,7 @@ class _BlockEditorState extends State<BlockEditor> {
   }
 
   void _insertBlockAfter(int index, NoteBlock newBlock, {bool focus = true}) {
+    _recordUndoSnapshot();
     setState(() {
       _blocks.insert(index + 1, newBlock);
       _ensureControllerFor(newBlock);
@@ -152,10 +234,15 @@ class _BlockEditorState extends State<BlockEditor> {
   }
 
   void _removeBlockAt(int index) {
+    _recordUndoSnapshot();
     if (_blocks.length <= 1) {
       final only = _blocks.first;
       _blockControllers[only.id]?.clear();
-      _updateBlock(only.id, (b) => b.copyWith(type: BlockType.paragraph, text: '', indent: 0));
+      _updateBlock(
+        only.id,
+        (b) => b.copyWith(type: BlockType.paragraph, text: '', indent: 0),
+        recordUndo: false,
+      );
       return;
     }
     final removed = _blocks[index];
@@ -172,13 +259,14 @@ class _BlockEditorState extends State<BlockEditor> {
     });
   }
 
-  void _moveActiveBlock(int delta) {
-    final idx = _activeIndex;
-    final target = idx + delta;
-    if (target < 0 || target >= _blocks.length) return;
+  void _reorderBlocks(int oldIndex, int newIndex) {
+    if (oldIndex < 0 || oldIndex >= _blocks.length) return;
+    if (newIndex > oldIndex) newIndex -= 1;
+    if (newIndex < 0 || newIndex >= _blocks.length || oldIndex == newIndex) return;
+    _recordUndoSnapshot();
     setState(() {
-      final item = _blocks.removeAt(idx);
-      _blocks.insert(target, item);
+      final item = _blocks.removeAt(oldIndex);
+      _blocks.insert(newIndex, item);
     });
     _commitChanges();
   }
@@ -186,7 +274,6 @@ class _BlockEditorState extends State<BlockEditor> {
   void _onBlockTextChanged(int index, String value) {
     final block = _blocks[index];
 
-    // Handle Enter key inside single-line-style list/todo/heading blocks
     if (value.contains('\n')) {
       final parts = value.split('\n');
       final currentText = parts.first;
@@ -197,17 +284,17 @@ class _BlockEditorState extends State<BlockEditor> {
         text: currentText,
         selection: TextSelection.collapsed(offset: currentText.length),
       );
+      _recordUndoSnapshot();
       _blocks[index] = block.copyWith(text: currentText);
 
-      // Empty list/todo item + Enter converts back to paragraph
       if (currentText.isEmpty &&
           (block.type == BlockType.bullet ||
               block.type == BlockType.numbered ||
               block.type == BlockType.todo)) {
         if (block.indent > 0) {
-          _updateBlock(block.id, (b) => b.copyWith(indent: b.indent - 1));
+          _updateBlock(block.id, (b) => b.copyWith(indent: b.indent - 1), recordUndo: false);
         } else {
-          _updateBlock(block.id, (b) => b.copyWith(type: BlockType.paragraph));
+          _updateBlock(block.id, (b) => b.copyWith(type: BlockType.paragraph), recordUndo: false);
         }
         return;
       }
@@ -226,7 +313,6 @@ class _BlockEditorState extends State<BlockEditor> {
       return;
     }
 
-    // Smart Markdown shortcuts at start of paragraph
     if (block.type == BlockType.paragraph) {
       BlockType? shortcutType;
       String remainder = value;
@@ -264,6 +350,7 @@ class _BlockEditorState extends State<BlockEditor> {
       }
     }
 
+    _recordUndoSnapshot(coalesceTyping: true);
     _blocks[index] = block.copyWith(text: value);
     _commitChanges();
   }
@@ -271,6 +358,7 @@ class _BlockEditorState extends State<BlockEditor> {
   void _sortCompletedTodosToBottom() {
     final todos = _blocks.where((b) => b.type == BlockType.todo).toList();
     if (todos.isEmpty) return;
+    _recordUndoSnapshot();
     final unchecked = todos.where((b) => !b.checked).toList();
     final checked = todos.where((b) => b.checked).toList();
     final reorderedTodos = [...unchecked, ...checked];
@@ -287,6 +375,7 @@ class _BlockEditorState extends State<BlockEditor> {
   }
 
   void _clearCompletedTodos() {
+    _recordUndoSnapshot();
     setState(() {
       _blocks.removeWhere((b) => b.type == BlockType.todo && b.checked);
       if (_blocks.isEmpty) {
@@ -453,149 +542,257 @@ class _BlockEditorState extends State<BlockEditor> {
     final readOnly = !widget.note.canWrite || widget.note.isTrashed;
     final hasTodos = _blocks.any((b) => b.type == BlockType.todo);
 
-    return Column(
-      children: [
-        // Top Note Action Bar
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          decoration: BoxDecoration(
-            border: Border(bottom: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.6))),
-          ),
-          child: Row(
-            children: [
-              if (widget.note.isSharedWithMe)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: Chip(
-                    avatar: const Icon(Icons.people_outline, size: 16),
-                    label: Text(widget.note.canWrite ? 'Geteilt (Bearbeiten)' : 'Geteilt (Lesen)'),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                ),
-              const Spacer(),
-              if (hasTodos && !readOnly)
-                PopupMenuButton<String>(
-                  tooltip: 'Checklisten-Aktionen',
-                  icon: const Icon(Icons.checklist_rounded, size: 20),
-                  onSelected: (v) {
-                    if (v == 'sort') _sortCompletedTodosToBottom();
-                    if (v == 'clear') _clearCompletedTodos();
-                  },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: 'sort', child: Text('Erledigte nach unten sortieren')),
-                    PopupMenuItem(value: 'clear', child: Text('Erledigte Punkte entfernen')),
-                  ],
-                ),
-              if (!readOnly)
-                IconButton(
-                  tooltip: widget.note.isPinned ? 'Lösen' : 'Anpinnen',
-                  icon: Icon(
-                    widget.note.isPinned ? Icons.push_pin : Icons.push_pin_outlined,
-                    size: 20,
-                    color: widget.note.isPinned ? scheme.primary : null,
-                  ),
-                  onPressed: () => widget.controller.togglePin(widget.note),
-                ),
-              if (widget.onShare != null && widget.note.permission == 'owner')
-                IconButton(
-                  tooltip: 'Notiz teilen',
-                  icon: const Icon(Icons.person_add_alt_1_outlined, size: 20),
-                  onPressed: widget.onShare,
-                ),
-              if (widget.note.isTrashed)
-                TextButton.icon(
-                  onPressed: () => widget.controller.restoreNote(widget.note),
-                  icon: const Icon(Icons.restore_from_trash, size: 18),
-                  label: const Text('Wiederherstellen'),
-                )
-              else if (widget.onDelete != null && !readOnly)
-                IconButton(
-                  tooltip: 'In Papierkorb',
-                  icon: const Icon(Icons.delete_outline, size: 20),
-                  onPressed: widget.onDelete,
-                ),
-            ],
-          ),
-        ),
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyZ, meta: true): _undo,
+        const SingleActivator(LogicalKeyboardKey.keyZ, control: true): _undo,
+        const SingleActivator(LogicalKeyboardKey.keyZ, meta: true, shift: true): _redo,
+        const SingleActivator(LogicalKeyboardKey.keyZ, control: true, shift: true): _redo,
+      },
+      child: Column(
+        children: [
+          // Main Scrollable Editor Canvas (Title + Compact Overflow Menu + Drag&Drop Blocks)
+          Expanded(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 820),
+                child: CustomScrollView(
+                  slivers: [
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                      sliver: SliverToBoxAdapter(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            // Title + compact 3-dot overflow menu on the exact same row
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: _titleController,
+                                    readOnly: readOnly,
+                                    style: theme.textTheme.headlineSmall?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                      color: scheme.onSurface,
+                                    ),
+                                    decoration: const InputDecoration(
+                                      hintText: 'Titel',
+                                      isCollapsed: true,
+                                    ),
+                                    onChanged: (_) {
+                                      _recordUndoSnapshot(coalesceTyping: true);
+                                      _commitChanges();
+                                    },
+                                  ),
+                                ),
+                                if (widget.note.isPinned)
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 2),
+                                    child: Icon(Icons.push_pin, size: 16, color: scheme.primary),
+                                  ),
+                                if (widget.note.isTrashed)
+                                  TextButton.icon(
+                                    onPressed: () => widget.controller.restoreNote(widget.note),
+                                    icon: const Icon(Icons.restore_from_trash, size: 18),
+                                    label: const Text('Wiederherstellen'),
+                                  )
+                                else
+                                  PopupMenuButton<String>(
+                                    tooltip: 'Notiz-Aktionen',
+                                    icon: const Icon(Icons.more_vert, size: 22),
+                                    onSelected: (action) {
+                                      switch (action) {
+                                        case 'pin':
+                                          widget.controller.togglePin(widget.note);
+                                        case 'share':
+                                          widget.onShare?.call();
+                                        case 'todo_sort':
+                                          _sortCompletedTodosToBottom();
+                                        case 'todo_clear':
+                                          _clearCompletedTodos();
+                                        case 'delete':
+                                          widget.onDelete?.call();
+                                      }
+                                    },
+                                    itemBuilder: (_) => [
+                                      if (!readOnly)
+                                        PopupMenuItem(
+                                          value: 'pin',
+                                          child: ListTile(
+                                            dense: true,
+                                            contentPadding: EdgeInsets.zero,
+                                            leading: Icon(
+                                              widget.note.isPinned
+                                                  ? Icons.push_pin
+                                                  : Icons.push_pin_outlined,
+                                              size: 20,
+                                            ),
+                                            title: Text(
+                                              widget.note.isPinned ? 'Lösen' : 'Anpinnen',
+                                            ),
+                                          ),
+                                        ),
+                                      if (widget.onShare != null &&
+                                          widget.note.permission == 'owner')
+                                        const PopupMenuItem(
+                                          value: 'share',
+                                          child: ListTile(
+                                            dense: true,
+                                            contentPadding: EdgeInsets.zero,
+                                            leading: Icon(Icons.person_add_alt_1_outlined, size: 20),
+                                            title: Text('Teilen'),
+                                          ),
+                                        ),
+                                      if (hasTodos && !readOnly) ...[
+                                        const PopupMenuDivider(),
+                                        const PopupMenuItem(
+                                          value: 'todo_sort',
+                                          child: ListTile(
+                                            dense: true,
+                                            contentPadding: EdgeInsets.zero,
+                                            leading: Icon(Icons.sort, size: 20),
+                                            title: Text('Erledigte nach unten'),
+                                          ),
+                                        ),
+                                        const PopupMenuItem(
+                                          value: 'todo_clear',
+                                          child: ListTile(
+                                            dense: true,
+                                            contentPadding: EdgeInsets.zero,
+                                            leading: Icon(Icons.checklist_rounded, size: 20),
+                                            title: Text('Erledigte entfernen'),
+                                          ),
+                                        ),
+                                      ],
+                                      if (widget.onDelete != null && !readOnly) ...[
+                                        const PopupMenuDivider(),
+                                        PopupMenuItem(
+                                          value: 'delete',
+                                          child: ListTile(
+                                            dense: true,
+                                            contentPadding: EdgeInsets.zero,
+                                            leading: Icon(
+                                              Icons.delete_outline,
+                                              size: 20,
+                                              color: scheme.error,
+                                            ),
+                                            title: Text(
+                                              'In Papierkorb',
+                                              style: TextStyle(color: scheme.error),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                              ],
+                            ),
 
-        // Main Scrollable Editor Canvas
-        Expanded(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 820),
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
-                children: [
-                  // Title
-                  TextField(
-                    controller: _titleController,
-                    readOnly: readOnly,
-                    style: theme.textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                      color: scheme.onSurface,
-                    ),
-                    decoration: const InputDecoration(
-                      hintText: 'Titel',
-                      isCollapsed: true,
-                      contentPadding: EdgeInsets.only(bottom: 8),
-                    ),
-                    onChanged: (_) => _commitChanges(),
-                  ),
-
-                  // Tags row
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      for (final tag in widget.note.tags)
-                        InputChip(
-                          label: Text('#$tag', style: const TextStyle(fontSize: 12)),
-                          visualDensity: VisualDensity.compact,
-                          onDeleted: readOnly
-                              ? null
-                              : () {
-                                  final next = List<String>.from(widget.note.tags)..remove(tag);
-                                  widget.controller.updateActiveNoteDebounced(
-                                    note: widget.note,
-                                    tags: next,
-                                  );
-                                },
+                            // Shared badge & tags row
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (widget.note.isSharedWithMe)
+                                  Chip(
+                                    avatar: const Icon(Icons.people_outline, size: 14),
+                                    label: Text(
+                                      widget.note.canWrite ? 'Geteilt (Bearbeiten)' : 'Geteilt (Lesen)',
+                                      style: const TextStyle(fontSize: 11.5),
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                for (final tag in widget.note.tags)
+                                  InputChip(
+                                    label: Text('#$tag', style: const TextStyle(fontSize: 12)),
+                                    visualDensity: VisualDensity.compact,
+                                    onDeleted: readOnly
+                                        ? null
+                                        : () {
+                                            final next = List<String>.from(widget.note.tags)
+                                              ..remove(tag);
+                                            widget.controller.updateActiveNoteDebounced(
+                                              note: widget.note,
+                                              tags: next,
+                                            );
+                                          },
+                                  ),
+                                if (!readOnly)
+                                  ActionChip(
+                                    avatar: const Icon(Icons.tag, size: 14),
+                                    label: const Text('Tag', style: TextStyle(fontSize: 12)),
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: _showAddTagDialog,
+                                  ),
+                              ],
+                            ),
+                          ],
                         ),
-                      if (!readOnly)
-                        ActionChip(
-                          avatar: const Icon(Icons.tag, size: 14),
-                          label: const Text('Tag', style: TextStyle(fontSize: 12)),
-                          visualDensity: VisualDensity.compact,
-                          onPressed: _showAddTagDialog,
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-
-                  // Blocks
-                  for (var i = 0; i < _blocks.length; i++) _buildBlockWidget(i, readOnly),
-
-                  if (!readOnly) ...[
-                    const SizedBox(height: 16),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        onPressed: () => _insertBlockAfter(_blocks.length - 1, NoteBlock.create()),
-                        icon: const Icon(Icons.add, size: 18),
-                        label: const Text('Absatz hinzufügen'),
                       ),
                     ),
+
+                    // Reorderable Block List (Drag & Drop for ToDos and all blocks!)
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      sliver: SliverReorderableList(
+                        itemCount: _blocks.length,
+                        onReorder: readOnly ? (_, __) {} : _reorderBlocks,
+                        itemBuilder: (context, index) {
+                          final block = _blocks[index];
+                          return Material(
+                            key: ValueKey(block.id),
+                            color: Colors.transparent,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (!readOnly)
+                                  ReorderableDragStartListener(
+                                    index: index,
+                                    child: Padding(
+                                      padding: const EdgeInsets.only(top: 6, right: 2),
+                                      child: Icon(
+                                        Icons.drag_indicator,
+                                        size: 16,
+                                        color: scheme.onSurface.withValues(alpha: 0.25),
+                                      ),
+                                    ),
+                                  ),
+                                Expanded(child: _buildBlockWidget(index, readOnly)),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+
+                    if (!readOnly)
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 32),
+                        sliver: SliverToBoxAdapter(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              onPressed: () =>
+                                  _insertBlockAfter(_blocks.length - 1, NoteBlock.create()),
+                              icon: const Icon(Icons.add, size: 18),
+                              label: const Text('Absatz hinzufügen'),
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
-                ],
+                ),
               ),
             ),
           ),
-        ),
 
-        // Formatting Toolbar (Apple Notes style)
-        if (!readOnly) _buildFormattingToolbar(scheme),
-      ],
+          // Formatting & Action Toolbar (with Undo / Redo)
+          if (!readOnly) _buildFormattingToolbar(scheme),
+        ],
+      ),
     );
   }
 
@@ -685,13 +882,13 @@ class _BlockEditorState extends State<BlockEditor> {
       height: 1.45,
     );
 
-    final indentPx = block.indent * 24.0;
+    final indentPx = block.indent * 22.0;
 
     Widget? leading;
     if (block.type == BlockType.bullet) {
       final bullets = ['•', '◦', '▪', '•', '◦', '▪'];
       leading = Padding(
-        padding: const EdgeInsets.only(right: 10, top: 3),
+        padding: const EdgeInsets.only(right: 8, top: 3),
         child: Text(
           bullets[block.indent % bullets.length],
           style: TextStyle(fontSize: 18, color: scheme.primary, fontWeight: FontWeight.bold),
@@ -700,7 +897,7 @@ class _BlockEditorState extends State<BlockEditor> {
     } else if (block.type == BlockType.numbered) {
       final numIdx = _computeNumberedIndex(index);
       leading = Padding(
-        padding: const EdgeInsets.only(right: 10, top: 4),
+        padding: const EdgeInsets.only(right: 8, top: 4),
         child: Text(
           '$numIdx.',
           style: TextStyle(fontSize: 15, color: scheme.primary, fontWeight: FontWeight.w600),
@@ -769,7 +966,7 @@ class _BlockEditorState extends State<BlockEditor> {
     );
 
     Widget content = Padding(
-      padding: EdgeInsets.only(left: indentPx, top: 2, bottom: 2),
+      padding: EdgeInsets.only(left: indentPx, top: 2, bottom: 2, right: 6),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -886,6 +1083,7 @@ class _BlockEditorState extends State<BlockEditor> {
                 isCollapsed: true,
               ),
               onChanged: (v) {
+                _recordUndoSnapshot(coalesceTyping: true);
                 _blocks[index] = block.copyWith(text: v);
                 _commitChanges();
               },
@@ -928,14 +1126,12 @@ class _BlockEditorState extends State<BlockEditor> {
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Table(
-                defaultColumnWidth: const FixedColumnWidth(150),
+                defaultColumnWidth: const FixedColumnWidth(145),
                 border: TableBorder.all(color: scheme.outlineVariant),
                 children: [
                   for (var r = 0; r < rows.length; r++)
                     TableRow(
-                      decoration: r == 0
-                          ? BoxDecoration(color: scheme.surfaceContainerLow)
-                          : null,
+                      decoration: r == 0 ? BoxDecoration(color: scheme.surfaceContainerLow) : null,
                       children: [
                         for (var c = 0; c < colCount; c++)
                           Padding(
@@ -951,6 +1147,7 @@ class _BlockEditorState extends State<BlockEditor> {
                               ),
                               decoration: const InputDecoration(isCollapsed: true),
                               onChanged: (val) {
+                                _recordUndoSnapshot(coalesceTyping: true);
                                 final copy = rows.map((row) => List<String>.from(row)).toList();
                                 while (copy[r].length <= c) {
                                   copy[r].add('');
@@ -967,56 +1164,102 @@ class _BlockEditorState extends State<BlockEditor> {
               ),
             ),
             if (!readOnly) ...[
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
+              const SizedBox(height: 4),
+              // Compact single-row icon bar for portrait phones
+              Row(
                 children: [
-                  TextButton.icon(
+                  _tableIconBtn(
+                    tooltip: 'Zeile hinzufügen',
+                    icon: Icons.table_rows_outlined,
+                    badge: '+',
                     onPressed: () {
                       final copy = rows.map((r) => List<String>.from(r)).toList();
                       copy.add(List.filled(colCount, ''));
                       updateRows(copy);
                     },
-                    icon: const Icon(Icons.add, size: 16),
-                    label: const Text('Zeile', style: TextStyle(fontSize: 12)),
                   ),
-                  TextButton.icon(
+                  _tableIconBtn(
+                    tooltip: 'Zeile entfernen',
+                    icon: Icons.table_rows_outlined,
+                    badge: '−',
+                    onPressed: rows.length > 1
+                        ? () {
+                            final copy = rows.map((r) => List<String>.from(r)).toList()
+                              ..removeLast();
+                            updateRows(copy);
+                          }
+                        : null,
+                  ),
+                  const SizedBox(width: 6),
+                  _tableIconBtn(
+                    tooltip: 'Spalte hinzufügen',
+                    icon: Icons.view_column_outlined,
+                    badge: '+',
                     onPressed: () {
                       final copy = rows.map((r) => [...r, '']).toList();
                       updateRows(copy);
                     },
-                    icon: const Icon(Icons.add, size: 16),
-                    label: const Text('Spalte', style: TextStyle(fontSize: 12)),
                   ),
-                  if (rows.length > 1)
-                    TextButton.icon(
-                      onPressed: () {
-                        final copy = rows.map((r) => List<String>.from(r)).toList()..removeLast();
-                        updateRows(copy);
-                      },
-                      icon: const Icon(Icons.remove, size: 16),
-                      label: const Text('Zeile', style: TextStyle(fontSize: 12)),
-                    ),
-                  if (colCount > 1)
-                    TextButton.icon(
-                      onPressed: () {
-                        final copy = rows
-                            .map((r) => List<String>.from(r)..removeLast())
-                            .toList();
-                        updateRows(copy);
-                      },
-                      icon: const Icon(Icons.remove, size: 16),
-                      label: const Text('Spalte', style: TextStyle(fontSize: 12)),
-                    ),
-                  TextButton.icon(
+                  _tableIconBtn(
+                    tooltip: 'Spalte entfernen',
+                    icon: Icons.view_column_outlined,
+                    badge: '−',
+                    onPressed: colCount > 1
+                        ? () {
+                            final copy = rows
+                                .map((r) => List<String>.from(r)..removeLast())
+                                .toList();
+                            updateRows(copy);
+                          }
+                        : null,
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    tooltip: 'Tabelle löschen',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.delete_outline, size: 18, color: scheme.error),
                     onPressed: () => _removeBlockAt(index),
-                    icon: const Icon(Icons.delete_outline, size: 16),
-                    label: const Text('Tabelle löschen', style: TextStyle(fontSize: 12)),
                   ),
                 ],
               ),
             ],
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _tableIconBtn({
+    required String tooltip,
+    required IconData icon,
+    required String badge,
+    VoidCallback? onPressed,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final enabled = onPressed != null;
+    final fg = enabled ? scheme.onSurface : scheme.onSurface.withValues(alpha: 0.3);
+
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(6),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 17, color: fg),
+              Text(
+                badge,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: enabled ? scheme.primary : fg,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1083,13 +1326,26 @@ class _BlockEditorState extends State<BlockEditor> {
       ),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 6),
         child: Row(
           children: [
             _toolBtn(
+              icon: Icons.undo_rounded,
+              tooltip: 'Rückgängig',
+              onPressed: _canUndo ? _undo : null,
+            ),
+            _toolBtn(
+              icon: Icons.redo_rounded,
+              tooltip: 'Wiederholen',
+              onPressed: _canRedo ? _redo : null,
+            ),
+            const VerticalDivider(indent: 10, endIndent: 10),
+            _toolBtn(
               icon: Icons.title,
               tooltip: 'Überschrift',
-              selected: active?.type == BlockType.heading1 || active?.type == BlockType.heading2,
+              selected: active?.type == BlockType.heading1 ||
+                  active?.type == BlockType.heading2 ||
+                  active?.type == BlockType.heading3,
               onPressed: () {
                 if (active == null) return;
                 final next = switch (active.type) {
@@ -1246,17 +1502,6 @@ class _BlockEditorState extends State<BlockEditor> {
                 focus: false,
               ),
             ),
-            const VerticalDivider(indent: 10, endIndent: 10),
-            _toolBtn(
-              icon: Icons.arrow_upward,
-              tooltip: 'Block nach oben',
-              onPressed: () => _moveActiveBlock(-1),
-            ),
-            _toolBtn(
-              icon: Icons.arrow_downward,
-              tooltip: 'Block nach unten',
-              onPressed: () => _moveActiveBlock(1),
-            ),
           ],
         ),
       ),
@@ -1270,13 +1515,18 @@ class _BlockEditorState extends State<BlockEditor> {
     VoidCallback? onPressed,
   }) {
     final scheme = Theme.of(context).colorScheme;
+    final enabled = onPressed != null;
     return IconButton(
       tooltip: tooltip,
       visualDensity: VisualDensity.compact,
-      icon: Icon(icon, size: 20, color: selected ? scheme.primary : scheme.onSurface),
-      style: selected
-          ? IconButton.styleFrom(backgroundColor: scheme.primaryContainer)
-          : null,
+      icon: Icon(
+        icon,
+        size: 20,
+        color: !enabled
+            ? scheme.onSurface.withValues(alpha: 0.28)
+            : (selected ? scheme.primary : scheme.onSurface),
+      ),
+      style: selected ? IconButton.styleFrom(backgroundColor: scheme.primaryContainer) : null,
       onPressed: onPressed,
     );
   }

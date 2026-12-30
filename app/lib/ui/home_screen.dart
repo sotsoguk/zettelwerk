@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../models/entities.dart';
 import '../state/app_controller.dart';
-import 'dialogs/account_dialog.dart';
+import 'dialogs/settings_dialog.dart';
 import 'dialogs/share_dialog.dart';
 import 'editor/block_editor.dart';
 
@@ -133,10 +133,10 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _openAccountDialog() {
+  void _openSettingsDialog() {
     showDialog<void>(
       context: context,
-      builder: (_) => AccountDialog(controller: widget.controller),
+      builder: (_) => SettingsDialog(controller: widget.controller),
     );
   }
 
@@ -150,15 +150,6 @@ class _HomeScreenState extends State<HomeScreen> {
         isFolder: false,
       ),
     );
-  }
-
-  void _cycleTheme() {
-    final next = switch (widget.controller.themeMode) {
-      ThemeMode.system => ThemeMode.light,
-      ThemeMode.light => ThemeMode.dark,
-      ThemeMode.dark => ThemeMode.system,
-    };
-    widget.controller.setThemeMode(next);
   }
 
   @override
@@ -188,7 +179,7 @@ class _HomeScreenState extends State<HomeScreen> {
       body: Row(
         children: [
           SizedBox(
-            width: 230,
+            width: 240,
             child: Material(
               color: scheme.surfaceContainerLow,
               child: _buildSidebar(closeDrawer: false),
@@ -232,11 +223,8 @@ class _HomeScreenState extends State<HomeScreen> {
             icon: const Icon(Icons.arrow_back),
             onPressed: () => widget.controller.selectNote(null),
           ),
-          title: Text(
-            selected.title.isEmpty ? 'Notiz' : selected.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+          titleSpacing: 0,
+          title: const Text('Notizen', style: TextStyle(fontSize: 16)),
         ),
         body: _buildEditorPane(),
       );
@@ -296,16 +284,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
                 IconButton(
-                  tooltip: 'Theme wechseln',
-                  icon: Icon(
-                    switch (ctrl.themeMode) {
-                      ThemeMode.light => Icons.light_mode_outlined,
-                      ThemeMode.dark => Icons.dark_mode_outlined,
-                      ThemeMode.system => Icons.brightness_auto_outlined,
-                    },
-                    size: 19,
-                  ),
-                  onPressed: _cycleTheme,
+                  tooltip: 'Einstellungen',
+                  icon: const Icon(Icons.settings_outlined, size: 20),
+                  onPressed: _openSettingsDialog,
                 ),
               ],
             ),
@@ -356,24 +337,75 @@ class _HomeScreenState extends State<HomeScreen> {
                     ],
                   ),
                 ),
-                for (final folder in ctrl.folders)
-                  _sidebarTile(
-                    icon: folder.isSharedWithMe || ctrl.sharedFolderIds.contains(folder.id)
-                        ? Icons.folder_shared_outlined
-                        : Icons.folder_outlined,
-                    label: folder.name,
-                    selected:
-                        ctrl.filter == SidebarFilter.folder && ctrl.selectedFolderId == folder.id,
-                    onTap: () => pick(SidebarFilter.folder, folderId: folder.id),
-                    onLongPress: () => _showFolderActions(folder),
-                    trailing: folder.permission == 'owner'
-                        ? IconButton(
-                            icon: const Icon(Icons.more_horiz, size: 16),
-                            visualDensity: VisualDensity.compact,
-                            onPressed: () => _showFolderActions(folder),
-                          )
-                        : null,
-                  ),
+
+                // Drag & Drop reorderable folder list
+                ReorderableListView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  buildDefaultDragHandles: false,
+                  itemCount: ctrl.folders.length,
+                  onReorder: ctrl.reorderFolders,
+                  itemBuilder: (context, index) {
+                    final folder = ctrl.folders[index];
+                    final selected =
+                        ctrl.filter == SidebarFilter.folder && ctrl.selectedFolderId == folder.id;
+                    return Material(
+                      key: ValueKey(folder.id),
+                      color: Colors.transparent,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 1),
+                        child: ListTile(
+                          dense: true,
+                          contentPadding: const EdgeInsets.only(left: 4, right: 4),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          selected: selected,
+                          selectedTileColor: scheme.primaryContainer,
+                          leading: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ReorderableDragStartListener(
+                                index: index,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+                                  child: Icon(
+                                    Icons.drag_indicator,
+                                    size: 15,
+                                    color: scheme.onSurface.withValues(alpha: 0.3),
+                                  ),
+                                ),
+                              ),
+                              Icon(
+                                folder.isSharedWithMe || ctrl.sharedFolderIds.contains(folder.id)
+                                    ? Icons.folder_shared_outlined
+                                    : Icons.folder_outlined,
+                                size: 19,
+                                color: selected ? scheme.primary : null,
+                              ),
+                            ],
+                          ),
+                          title: Text(
+                            folder.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                            ),
+                          ),
+                          trailing: folder.permission == 'owner'
+                              ? IconButton(
+                                  icon: const Icon(Icons.more_horiz, size: 16),
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () => _showFolderActions(folder),
+                                )
+                              : null,
+                          onTap: () => pick(SidebarFilter.folder, folderId: folder.id),
+                          onLongPress: () => _showFolderActions(folder),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+
                 const SizedBox(height: 12),
                 _sidebarTile(
                   icon: Icons.delete_outline,
@@ -394,7 +426,7 @@ class _HomeScreenState extends State<HomeScreen> {
               overflow: TextOverflow.ellipsis,
             ),
             subtitle: Text(
-              ctrl.currentUser != null ? '@${ctrl.currentUser!.username}' : 'Mit NAS verbinden…',
+              ctrl.currentUser != null ? '@${ctrl.currentUser!.username}' : 'Einstellungen & Sync…',
               style: const TextStyle(fontSize: 11),
             ),
             trailing: ctrl.isAuthenticated
@@ -403,8 +435,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     icon: const Icon(Icons.sync, size: 18),
                     onPressed: () => ctrl.syncNow(),
                   )
-                : null,
-            onTap: _openAccountDialog,
+                : const Icon(Icons.settings_outlined, size: 18),
+            onTap: _openSettingsDialog,
           ),
         ],
       ),
@@ -416,8 +448,6 @@ class _HomeScreenState extends State<HomeScreen> {
     required String label,
     required bool selected,
     required VoidCallback onTap,
-    VoidCallback? onLongPress,
-    Widget? trailing,
   }) {
     final scheme = Theme.of(context).colorScheme;
     return Padding(
@@ -434,9 +464,7 @@ class _HomeScreenState extends State<HomeScreen> {
           overflow: TextOverflow.ellipsis,
           style: TextStyle(fontWeight: selected ? FontWeight.w600 : FontWeight.w400),
         ),
-        trailing: trailing,
         onTap: onTap,
-        onLongPress: onLongPress,
       ),
     );
   }
@@ -486,6 +514,12 @@ class _HomeScreenState extends State<HomeScreen> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
+                if (isMobile)
+                  IconButton(
+                    tooltip: 'Einstellungen',
+                    icon: const Icon(Icons.settings_outlined, size: 21),
+                    onPressed: _openSettingsDialog,
+                  ),
                 if (!isMobile)
                   IconButton.filledTonal(
                     tooltip: 'Neue Notiz',
@@ -496,7 +530,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
-          // Search Bar (uses FTS5)
+          // Search Bar
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             child: TextField(
@@ -526,7 +560,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
-          // Optional Tag Filter Strip
           if (ctrl.allTags.isNotEmpty)
             SizedBox(
               height: 36,
@@ -550,14 +583,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
           const SizedBox(height: 4),
 
-          // Notes List
           Expanded(
             child: ctrl.notes.isEmpty
                 ? Center(
                     child: Text(
-                      ctrl.searchQuery.isNotEmpty
-                          ? 'Keine Treffer'
-                          : 'Noch keine Notizen',
+                      ctrl.searchQuery.isNotEmpty ? 'Keine Treffer' : 'Noch keine Notizen',
                       style: TextStyle(color: scheme.onSurface.withValues(alpha: 0.5)),
                     ),
                   )
@@ -573,9 +603,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           note.isSharedWithMe || ctrl.sharedNoteIds.contains(note.id);
 
                       return Material(
-                        color: isSelected
-                            ? scheme.primaryContainer
-                            : Colors.transparent,
+                        color: isSelected ? scheme.primaryContainer : Colors.transparent,
                         borderRadius: BorderRadius.circular(10),
                         child: InkWell(
                           borderRadius: BorderRadius.circular(10),

@@ -7,6 +7,7 @@ import '../data/local_db.dart';
 import '../models/entities.dart';
 import '../models/note_block.dart';
 import '../services/sync_service.dart';
+import '../ui/theme.dart';
 
 const _uuid = Uuid();
 
@@ -25,8 +26,10 @@ class AppController extends ChangeNotifier {
   AppController({required this.db, required this.sync});
 
   static const _kThemeMode = 'zw_theme_mode';
+  static const _kAccent = 'zw_accent';
 
   ThemeMode _themeMode = ThemeMode.system;
+  ZettelAccent _accent = ZettelAccent.amber;
   SidebarFilter _filter = SidebarFilter.all;
   String? _selectedFolderId;
   String? _selectedTag;
@@ -44,6 +47,7 @@ class AppController extends ChangeNotifier {
   Timer? _autoSaveTimer;
 
   ThemeMode get themeMode => _themeMode;
+  ZettelAccent get accent => _accent;
   SidebarFilter get filter => _filter;
   String? get selectedFolderId => _selectedFolderId;
   String? get selectedTag => _selectedTag;
@@ -77,6 +81,7 @@ class AppController extends ChangeNotifier {
     final modeStr = prefs.getString(_kThemeMode);
     if (modeStr == 'light') _themeMode = ThemeMode.light;
     if (modeStr == 'dark') _themeMode = ThemeMode.dark;
+    _accent = ZettelAccent.fromName(prefs.getString(_kAccent));
 
     sync.onRemoteChange = (_) => syncNow();
     sync.onConnectionStateChanged = (state) {
@@ -151,6 +156,13 @@ class AppController extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kThemeMode, mode.name);
+  }
+
+  Future<void> setAccent(ZettelAccent accent) async {
+    _accent = accent;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kAccent, accent.name);
   }
 
   Future<void> reload() async {
@@ -239,6 +251,33 @@ class AppController extends ChangeNotifier {
       _selectedFolderId = null;
     }
     await reload();
+    unawaited(syncNow());
+  }
+
+  Future<void> reorderFolders(int oldIndex, int newIndex) async {
+    if (oldIndex < 0 || oldIndex >= _folders.length) return;
+    if (newIndex > oldIndex) newIndex -= 1;
+    if (newIndex < 0 || newIndex >= _folders.length || oldIndex == newIndex) return;
+
+    final reordered = List<FolderModel>.from(_folders);
+    final moved = reordered.removeAt(oldIndex);
+    reordered.insert(newIndex, moved);
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (var i = 0; i < reordered.length; i++) {
+      final f = reordered[i];
+      if (f.sortOrder != i) {
+        final updated = f.copyWith(
+          sortOrder: i,
+          updatedAt: now,
+          dirty: f.canWrite,
+        );
+        reordered[i] = updated;
+        await db.upsertFolder(updated);
+      }
+    }
+    _folders = reordered;
+    notifyListeners();
     unawaited(syncNow());
   }
 

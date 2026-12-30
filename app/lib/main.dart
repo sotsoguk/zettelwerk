@@ -125,8 +125,8 @@ class _ZettelwerkBootstrapAppState extends State<ZettelwerkBootstrapApp> {
         return MaterialApp(
           title: 'Zettelwerk',
           debugShowCheckedModeBanner: false,
-          theme: ZettelTheme.light(),
-          darkTheme: ZettelTheme.dark(),
+          theme: ZettelTheme.light(_controller.accent),
+          darkTheme: ZettelTheme.dark(_controller.accent),
           themeMode: _controller.themeMode,
           home: home,
         );
