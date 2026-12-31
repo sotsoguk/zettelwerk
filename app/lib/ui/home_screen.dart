@@ -26,6 +26,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final _searchCtrl = TextEditingController();
   final _dateFormat = DateFormat('dd.MM.yy HH:mm');
   StreamSubscription<SharedPayload>? _shareSub;
+  bool _gridReorderMode = false;
 
   @override
   void initState() {
@@ -206,6 +207,14 @@ class _HomeScreenState extends State<HomeScreen> {
                 onTap: () => Navigator.pop(ctx, 'restore'),
               )
             else ...[
+              if (widget.controller.isGridView &&
+                  widget.controller.searchQuery.isEmpty &&
+                  widget.controller.filter != SidebarFilter.trash)
+                ListTile(
+                  leading: const Icon(Icons.open_with_rounded),
+                  title: const Text('Kacheln anordnen'),
+                  onTap: () => Navigator.pop(ctx, 'reorder_grid'),
+                ),
               if (note.canWrite)
                 ListTile(
                   leading: Icon(note.isPinned ? Icons.push_pin : Icons.push_pin_outlined),
@@ -244,6 +253,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (!mounted || action == null) return;
     switch (action) {
+      case 'reorder_grid':
+        setState(() => _gridReorderMode = true);
       case 'pin':
         await widget.controller.togglePin(note);
       case 'move':
@@ -328,25 +339,43 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildMobileLayout() {
     final selected = widget.controller.selectedNote;
     if (selected != null) {
-      return Scaffold(
-        appBar: AppBar(
-          leading: IconButton(
-            icon: const Icon(Icons.arrow_back),
-            onPressed: () => widget.controller.selectNote(null),
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) {
+            widget.controller.navigateBackFromNote();
+          }
+        },
+        child: Scaffold(
+          appBar: AppBar(
+            leading: IconButton(
+              icon: const Icon(Icons.arrow_back),
+              onPressed: () => widget.controller.navigateBackFromNote(),
+            ),
+            titleSpacing: 0,
+            title: const Text('Zurück', style: TextStyle(fontSize: 16)),
           ),
-          titleSpacing: 0,
-          title: const Text('Notizen', style: TextStyle(fontSize: 16)),
+          body: _buildEditorPane(),
         ),
-        body: _buildEditorPane(),
       );
     }
 
-    return Scaffold(
-      drawer: Drawer(child: _buildSidebar(closeDrawer: true)),
-      body: _buildNoteListPane(isMobile: true, showMenuButton: true),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => widget.controller.createNote(),
-        child: const Icon(Icons.edit_note_rounded),
+    return PopScope(
+      canPop: !_gridReorderMode,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _gridReorderMode) {
+          setState(() => _gridReorderMode = false);
+        }
+      },
+      child: Scaffold(
+        drawer: Drawer(child: _buildSidebar(closeDrawer: true)),
+        body: _buildNoteListPane(isMobile: true, showMenuButton: true),
+        floatingActionButton: _gridReorderMode
+            ? null
+            : FloatingActionButton(
+                onPressed: () => widget.controller.createNote(),
+                child: const Icon(Icons.edit_note_rounded),
+              ),
       ),
     );
   }
@@ -639,7 +668,12 @@ class _HomeScreenState extends State<HomeScreen> {
                     ctrl.isGridView ? Icons.view_list_rounded : Icons.grid_view_rounded,
                     size: 20,
                   ),
-                  onPressed: () => ctrl.toggleGridView(),
+                  onPressed: () {
+                    if (_gridReorderMode) {
+                      setState(() => _gridReorderMode = false);
+                    }
+                    ctrl.toggleGridView();
+                  },
                 ),
                 if (isMobile)
                   IconButton(
@@ -841,107 +875,194 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildNotesGridView(AppController ctrl, ColorScheme scheme) {
-    return GridView.builder(
-      padding: const EdgeInsets.fromLTRB(10, 4, 10, 80),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        crossAxisSpacing: 8,
-        mainAxisSpacing: 8,
-        childAspectRatio: 0.92,
-      ),
-      itemCount: ctrl.notes.length,
-      itemBuilder: (context, index) {
-        final note = ctrl.notes[index];
-        final isSelected = ctrl.selectedNote?.id == note.id;
-        final preview = note.plainText.replaceAll(RegExp(r'\s+'), ' ').trim();
-        final isShared = note.isSharedWithMe || ctrl.sharedNoteIds.contains(note.id);
-        final openTodos = NoteDocument.fromJsonString(note.contentJson).openTodoCount;
+    final canReorder = _gridReorderMode &&
+        ctrl.searchQuery.isEmpty &&
+        ctrl.filter != SidebarFilter.trash;
 
-        return Material(
-          color: isSelected ? scheme.primaryContainer : scheme.surfaceContainerLow,
+    Widget buildTileCard(NoteModel note, {bool isDraggingTarget = false, bool elevated = false}) {
+      final isSelected = ctrl.selectedNote?.id == note.id;
+      final preview = note.plainText.replaceAll(RegExp(r'\s+'), ' ').trim();
+      final isShared = note.isSharedWithMe || ctrl.sharedNoteIds.contains(note.id);
+      final openTodos = NoteDocument.fromJsonString(note.contentJson).openTodoCount;
+
+      return Material(
+        elevation: elevated ? 6 : 0,
+        color: isDraggingTarget
+            ? scheme.primaryContainer.withValues(alpha: 0.7)
+            : (isSelected ? scheme.primaryContainer : scheme.surfaceContainerLow),
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
           borderRadius: BorderRadius.circular(12),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: () => ctrl.selectNote(note),
-            onLongPress: () => _showNoteContextMenu(note),
-            child: Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: isSelected ? scheme.primary : scheme.outlineVariant,
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      if (note.isPinned)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 4),
-                          child: Icon(Icons.push_pin, size: 13, color: scheme.primary),
-                        ),
-                      Expanded(
-                        child: Text(
-                          note.title.isEmpty ? 'Unbenannte Notiz' : note.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-                        ),
-                      ),
-                      if (isShared) Icon(Icons.people_outline, size: 14, color: scheme.primary),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Expanded(
-                    child: Text(
-                      preview.isEmpty ? 'Kein weiterer Text' : preview,
-                      maxLines: 5,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        height: 1.35,
-                        color: scheme.onSurface.withValues(alpha: 0.72),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          _dateFormat.format(DateTime.fromMillisecondsSinceEpoch(note.updatedAt)),
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            color: scheme.onSurface.withValues(alpha: 0.48),
-                          ),
-                        ),
-                      ),
-                      if (openTodos > 0)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                          decoration: BoxDecoration(
-                            color: scheme.primaryContainer,
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            '☐ $openTodos',
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
-                              color: scheme.onPrimaryContainer,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
+          onTap: canReorder ? null : () => ctrl.selectNote(note),
+          onLongPress: canReorder ? null : () => _showNoteContextMenu(note),
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: isDraggingTarget || canReorder
+                    ? scheme.primary
+                    : (isSelected ? scheme.primary : scheme.outlineVariant),
+                width: isDraggingTarget ? 2 : 1,
               ),
             ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    if (canReorder)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: Icon(Icons.drag_indicator, size: 15, color: scheme.primary),
+                      )
+                    else if (note.isPinned)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: Icon(Icons.push_pin, size: 13, color: scheme.primary),
+                      ),
+                    Expanded(
+                      child: Text(
+                        note.title.isEmpty ? 'Unbenannte Notiz' : note.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                      ),
+                    ),
+                    if (isShared) Icon(Icons.people_outline, size: 14, color: scheme.primary),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Expanded(
+                  child: Text(
+                    preview.isEmpty ? 'Kein weiterer Text' : preview,
+                    maxLines: 5,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.35,
+                      color: scheme.onSurface.withValues(alpha: 0.72),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _dateFormat.format(DateTime.fromMillisecondsSinceEpoch(note.updatedAt)),
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: scheme.onSurface.withValues(alpha: 0.48),
+                        ),
+                      ),
+                    ),
+                    if (openTodos > 0)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: scheme.primaryContainer,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '☐ $openTodos',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: scheme.onPrimaryContainer,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
           ),
-        );
-      },
+        ),
+      );
+    }
+
+    return Column(
+      children: [
+        if (canReorder)
+          Container(
+            margin: const EdgeInsets.fromLTRB(10, 2, 10, 6),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: scheme.primaryContainer,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.open_with_rounded, size: 16, color: scheme.onPrimaryContainer),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Kacheln ziehen zum Anordnen',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: scheme.onPrimaryContainer,
+                    ),
+                  ),
+                ),
+                FilledButton.tonal(
+                  onPressed: () => setState(() => _gridReorderMode = false),
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
+                  child: const Text('Fertig'),
+                ),
+              ],
+            ),
+          ),
+        Expanded(
+          child: GridView.builder(
+            padding: const EdgeInsets.fromLTRB(10, 4, 10, 80),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              crossAxisSpacing: 8,
+              mainAxisSpacing: 8,
+              childAspectRatio: 0.92,
+            ),
+            itemCount: ctrl.notes.length,
+            itemBuilder: (context, index) {
+              final note = ctrl.notes[index];
+              if (!canReorder) {
+                return buildTileCard(note);
+              }
+              return DragTarget<int>(
+                onWillAcceptWithDetails: (details) => details.data != index,
+                onAcceptWithDetails: (details) {
+                  final fromIndex = details.data;
+                  final toIndex = fromIndex < index ? index + 1 : index;
+                  ctrl.reorderNotes(fromIndex, toIndex);
+                },
+                builder: (context, candidateData, _) {
+                  final isTarget = candidateData.isNotEmpty;
+                  return Draggable<int>(
+                    data: index,
+                    feedback: SizedBox(
+                      width: 170,
+                      height: 170,
+                      child: Opacity(
+                        opacity: 0.9,
+                        child: buildTileCard(note, elevated: true),
+                      ),
+                    ),
+                    childWhenDragging: Opacity(
+                      opacity: 0.3,
+                      child: buildTileCard(note),
+                    ),
+                    child: buildTileCard(note, isDraggingTarget: isTarget),
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 

@@ -1,7 +1,7 @@
 name: zettelwerk
 description: Offline-first Apple-Notes-inspired notes app with multi-user sync.
 publish_to: 'none'
-version: 0.3.0+5
+version: 0.3.2+6
 
 environment:
   sdk: ^3.6.0

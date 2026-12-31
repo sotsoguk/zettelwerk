@@ -43,6 +43,7 @@ class AppController extends ChangeNotifier {
   List<FolderModel> _folders = [];
   List<NoteModel> _notes = [];
   NoteModel? _selectedNote;
+  final List<String> _noteBackStack = [];
   Set<String> _sharedFolderIds = {};
   Set<String> _sharedNoteIds = {};
 
@@ -182,6 +183,9 @@ class AppController extends ChangeNotifier {
   Future<void> openNoteById(String noteId) async {
     final note = await db.getNoteById(noteId);
     if (note != null) {
+      if (_selectedNote != null && _selectedNote!.id != note.id) {
+        _noteBackStack.add(_selectedNote!.id);
+      }
       _selectedNote = note;
       notifyListeners();
     }
@@ -233,8 +237,27 @@ class AppController extends ChangeNotifier {
   }
 
   void selectNote(NoteModel? note) {
+    if (note == null) {
+      _noteBackStack.clear();
+    }
     _selectedNote = note;
     notifyListeners();
+  }
+
+  Future<bool> navigateBackFromNote() async {
+    if (_selectedNote == null) return false;
+    while (_noteBackStack.isNotEmpty) {
+      final prevId = _noteBackStack.removeLast();
+      final prevNote = await db.getNoteById(prevId);
+      if (prevNote != null && !prevNote.isTrashed) {
+        _selectedNote = prevNote;
+        notifyListeners();
+        return true;
+      }
+    }
+    _selectedNote = null;
+    notifyListeners();
+    return true;
   }
 
   Future<FolderModel> createFolder(String name, {String icon = 'folder'}) async {
