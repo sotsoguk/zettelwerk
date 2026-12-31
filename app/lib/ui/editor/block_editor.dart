@@ -49,6 +49,7 @@ class _BlockEditorState extends State<BlockEditor> {
   final Map<String, FocusNode> _focusNodes = {};
   final Map<String, Future<Uint8List?>> _mediaFutures = {};
   String? _activeBlockId;
+  final Set<String> _ocrRunningIds = {};
   final ImagePicker _imagePicker = ImagePicker();
 
   final List<_EditorSnapshot> _undoStack = [];
@@ -453,7 +454,8 @@ class _BlockEditorState extends State<BlockEditor> {
 
       String? ocrText;
       if (chosen == ImageSource.camera && OcrService.isSupported) {
-        ocrText = await OcrService.recognizeTextFromFile(file.path);
+        final ocrRes = await OcrService.recognizeTextFromFile(file.path);
+        ocrText = ocrRes.text;
       }
 
       _insertBlockAfter(
@@ -476,31 +478,45 @@ class _BlockEditorState extends State<BlockEditor> {
   }
 
   Future<void> _runOcrOnImageBlock(NoteBlock block) async {
-    String? path = block.localImagePath;
-    if ((path == null || !File(path).existsSync()) && block.mediaId != null) {
-      final downloaded = await widget.controller.sync.downloadMediaToFile(block.mediaId!);
-      path = downloaded?.path;
-    }
-    if (path == null || !File(path).existsSync()) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Bild lokal nicht verfügbar für OCR.')),
-        );
+    if (_ocrRunningIds.contains(block.id)) return;
+    setState(() => _ocrRunningIds.add(block.id));
+    try {
+      String? path = block.localImagePath;
+      if ((path == null || !File(path).existsSync()) && block.mediaId != null) {
+        final downloaded = await widget.controller.sync.downloadMediaToFile(block.mediaId!);
+        path = downloaded?.path;
       }
-      return;
-    }
-    final text = await OcrService.recognizeTextFromFile(path);
-    if (!mounted) return;
-    if (text == null || text.isEmpty) {
+      if (path == null || !File(path).existsSync()) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Bild lokal nicht verfügbar für OCR.')),
+          );
+        }
+        return;
+      }
+      final result = await OcrService.recognizeTextFromFile(path);
+      if (!mounted) return;
+      if (result.error != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(result.error!)),
+        );
+        return;
+      }
+      if (result.text == null || result.text!.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Kein Text im Bild erkannt.')),
+        );
+        return;
+      }
+      _updateBlock(block.id, (b) => b.copyWith(ocrText: result.text));
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Kein Text im Bild erkannt.')),
+        const SnackBar(content: Text('Text per On-Device OCR erkannt & für Suche gespeichert.')),
       );
-      return;
+    } finally {
+      if (mounted) {
+        setState(() => _ocrRunningIds.remove(block.id));
+      }
     }
-    _updateBlock(block.id, (b) => b.copyWith(ocrText: text));
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Text per On-Device OCR erkannt & für Suche gespeichert.')),
-    );
   }
 
   Future<void> _pickAndInsertPdf() async {
@@ -1526,8 +1542,16 @@ class _BlockEditorState extends State<BlockEditor> {
                         if (OcrService.isSupported)
                           IconButton.filledTonal(
                             tooltip: 'Text im Bild erkennen (OCR)',
-                            icon: const Icon(Icons.document_scanner_outlined, size: 18),
-                            onPressed: () => _runOcrOnImageBlock(block),
+                            icon: _ocrRunningIds.contains(block.id)
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : const Icon(Icons.document_scanner_outlined, size: 18),
+                            onPressed: _ocrRunningIds.contains(block.id)
+                                ? null
+                                : () => _runOcrOnImageBlock(block),
                           ),
                         const SizedBox(width: 4),
                         IconButton.filledTonal(
