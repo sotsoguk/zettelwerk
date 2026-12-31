@@ -15,7 +15,8 @@ enum BlockType {
   divider,
   image,
   table,
-  link;
+  link,
+  noteLink;
 
   static BlockType fromString(String value) {
     return BlockType.values.firstWhere(
@@ -42,6 +43,8 @@ class NoteBlock {
   final String? previewDescription;
   final String? previewImageUrl;
   final bool showPreview;
+  final bool collapsed;
+  final String? linkedNoteId;
   final String? mediaId;
   final String? localImagePath;
   final List<List<String>> rows;
@@ -63,6 +66,8 @@ class NoteBlock {
     this.previewDescription,
     this.previewImageUrl,
     this.showPreview = true,
+    this.collapsed = false,
+    this.linkedNoteId,
     this.mediaId,
     this.localImagePath,
     this.rows = const [],
@@ -78,6 +83,8 @@ class NoteBlock {
     String? previewDescription,
     String? previewImageUrl,
     bool showPreview = true,
+    bool collapsed = false,
+    String? linkedNoteId,
     String? mediaId,
     String? localImagePath,
     List<List<String>>? rows,
@@ -93,6 +100,8 @@ class NoteBlock {
       previewDescription: previewDescription,
       previewImageUrl: previewImageUrl,
       showPreview: showPreview,
+      collapsed: collapsed,
+      linkedNoteId: linkedNoteId,
       mediaId: mediaId,
       localImagePath: localImagePath,
       rows: rows ??
@@ -121,6 +130,8 @@ class NoteBlock {
     String? previewDescription,
     String? previewImageUrl,
     bool? showPreview,
+    bool? collapsed,
+    String? linkedNoteId,
     String? mediaId,
     String? localImagePath,
     List<List<String>>? rows,
@@ -142,6 +153,8 @@ class NoteBlock {
       previewDescription: previewDescription ?? this.previewDescription,
       previewImageUrl: previewImageUrl ?? this.previewImageUrl,
       showPreview: showPreview ?? this.showPreview,
+      collapsed: collapsed ?? this.collapsed,
+      linkedNoteId: linkedNoteId ?? this.linkedNoteId,
       mediaId: mediaId ?? this.mediaId,
       localImagePath: localImagePath ?? this.localImagePath,
       rows: rows ?? this.rows,
@@ -166,6 +179,8 @@ class NoteBlock {
       if (previewDescription != null) 'previewDescription': previewDescription,
       if (previewImageUrl != null) 'previewImageUrl': previewImageUrl,
       if (!showPreview) 'showPreview': false,
+      if (collapsed) 'collapsed': true,
+      if (linkedNoteId != null) 'linkedNoteId': linkedNoteId,
       if (mediaId != null) 'mediaId': mediaId,
       if (localImagePath != null) 'localImagePath': localImagePath,
       if (rows.isNotEmpty) 'rows': rows,
@@ -200,6 +215,8 @@ class NoteBlock {
       previewDescription: json['previewDescription'] as String?,
       previewImageUrl: json['previewImageUrl'] as String?,
       showPreview: json['showPreview'] != false,
+      collapsed: json['collapsed'] == true,
+      linkedNoteId: json['linkedNoteId'] as String?,
       mediaId: json['mediaId'] as String?,
       localImagePath: json['localImagePath'] as String?,
       rows: parsedRows,
@@ -250,6 +267,8 @@ class NoteDocument {
     }
     return NoteDocument.empty();
   }
+
+  int get openTodoCount => blocks.where((b) => b.type == BlockType.todo && !b.checked).length;
 
   String extractPlainText() {
     final buffer = StringBuffer();

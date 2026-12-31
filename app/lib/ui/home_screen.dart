@@ -2,9 +2,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../models/entities.dart';
+import '../models/note_block.dart';
 import '../services/share_receiver_service.dart';
 import '../state/app_controller.dart';
 import 'dialogs/export_sheet.dart';
+import 'dialogs/move_folder_dialog.dart';
 import 'dialogs/receive_share_sheet.dart';
 import 'dialogs/settings_dialog.dart';
 import 'dialogs/share_dialog.dart';
@@ -210,6 +212,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   title: Text(note.isPinned ? 'Lösen' : 'Anpinnen'),
                   onTap: () => Navigator.pop(ctx, 'pin'),
                 ),
+              if (note.canWrite)
+                ListTile(
+                  leading: const Icon(Icons.drive_file_move_outlined),
+                  title: const Text('In Ordner verschieben'),
+                  onTap: () => Navigator.pop(ctx, 'move'),
+                ),
               if (note.permission == 'owner')
                 ListTile(
                   leading: const Icon(Icons.person_add_alt_1_outlined),
@@ -238,6 +246,12 @@ class _HomeScreenState extends State<HomeScreen> {
     switch (action) {
       case 'pin':
         await widget.controller.togglePin(note);
+      case 'move':
+        await showMoveToFolderSheet(
+          context: context,
+          controller: widget.controller,
+          note: note,
+        );
       case 'share_account':
         _openShareNoteDialog(note);
       case 'export':
@@ -403,6 +417,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   label: 'Angepinnt',
                   selected: ctrl.filter == SidebarFilter.pinned,
                   onTap: () => pick(SidebarFilter.pinned),
+                ),
+                _sidebarTile(
+                  icon: Icons.check_circle_outline,
+                  label: 'Offene ToDos',
+                  selected: ctrl.filter == SidebarFilter.openTodos,
+                  onTap: () => pick(SidebarFilter.openTodos),
                 ),
                 _sidebarTile(
                   icon: Icons.people_outline,
@@ -576,6 +596,8 @@ class _HomeScreenState extends State<HomeScreen> {
         headerTitle = 'Alle Notizen';
       case SidebarFilter.pinned:
         headerTitle = 'Angepinnt';
+      case SidebarFilter.openTodos:
+        headerTitle = 'Offene ToDos';
       case SidebarFilter.sharedWithMe:
         headerTitle = 'Mit mir geteilt';
       case SidebarFilter.trash:
@@ -610,6 +632,14 @@ class _HomeScreenState extends State<HomeScreen> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
+                ),
+                IconButton(
+                  tooltip: ctrl.isGridView ? 'Listenansicht' : 'Kachelansicht',
+                  icon: Icon(
+                    ctrl.isGridView ? Icons.view_list_rounded : Icons.grid_view_rounded,
+                    size: 20,
+                  ),
+                  onPressed: () => ctrl.toggleGridView(),
                 ),
                 if (isMobile)
                   IconButton(
@@ -688,7 +718,9 @@ class _HomeScreenState extends State<HomeScreen> {
                       style: TextStyle(color: scheme.onSurface.withValues(alpha: 0.5)),
                     ),
                   )
-                : ReorderableListView.builder(
+                : ctrl.isGridView
+                    ? _buildNotesGridView(ctrl, scheme)
+                    : ReorderableListView.builder(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     buildDefaultDragHandles: false,
                     itemCount: ctrl.notes.length,
@@ -805,6 +837,111 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildNotesGridView(AppController ctrl, ColorScheme scheme) {
+    return GridView.builder(
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 80),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 2,
+        crossAxisSpacing: 8,
+        mainAxisSpacing: 8,
+        childAspectRatio: 0.92,
+      ),
+      itemCount: ctrl.notes.length,
+      itemBuilder: (context, index) {
+        final note = ctrl.notes[index];
+        final isSelected = ctrl.selectedNote?.id == note.id;
+        final preview = note.plainText.replaceAll(RegExp(r'\s+'), ' ').trim();
+        final isShared = note.isSharedWithMe || ctrl.sharedNoteIds.contains(note.id);
+        final openTodos = NoteDocument.fromJsonString(note.contentJson).openTodoCount;
+
+        return Material(
+          color: isSelected ? scheme.primaryContainer : scheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(12),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => ctrl.selectNote(note),
+            onLongPress: () => _showNoteContextMenu(note),
+            child: Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: isSelected ? scheme.primary : scheme.outlineVariant,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      if (note.isPinned)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 4),
+                          child: Icon(Icons.push_pin, size: 13, color: scheme.primary),
+                        ),
+                      Expanded(
+                        child: Text(
+                          note.title.isEmpty ? 'Unbenannte Notiz' : note.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                        ),
+                      ),
+                      if (isShared) Icon(Icons.people_outline, size: 14, color: scheme.primary),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Expanded(
+                    child: Text(
+                      preview.isEmpty ? 'Kein weiterer Text' : preview,
+                      maxLines: 5,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.35,
+                        color: scheme.onSurface.withValues(alpha: 0.72),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _dateFormat.format(DateTime.fromMillisecondsSinceEpoch(note.updatedAt)),
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: scheme.onSurface.withValues(alpha: 0.48),
+                          ),
+                        ),
+                      ),
+                      if (openTodos > 0)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: scheme.primaryContainer,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            '☐ $openTodos',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onPrimaryContainer,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 

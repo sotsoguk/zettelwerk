@@ -58,6 +58,8 @@ class NoteExportService {
           final label = b.text.trim();
           final url = b.url ?? '';
           buf.writeln(label.isNotEmpty && label != url ? '$label ($url)' : url);
+        case BlockType.noteLink:
+          buf.writeln('→ ${b.text.trim()}');
         case BlockType.image:
           buf.writeln('[Bild${b.text.trim().isNotEmpty ? ': ${b.text.trim()}' : ''}]');
         case BlockType.table:
@@ -120,6 +122,8 @@ class NoteExportService {
         case BlockType.link:
           final label = b.text.trim().isEmpty ? (b.url ?? '') : b.text.trim();
           buf.writeln('[$label](${b.url ?? ''})');
+        case BlockType.noteLink:
+          buf.writeln('[[${b.text.trim()}]]');
         case BlockType.image:
           buf.writeln('![${b.text.trim()}](image)');
         case BlockType.table:
@@ -230,6 +234,14 @@ class NoteExportService {
                 if (b.url != null)
                   pw.Text(b.url!, style: const pw.TextStyle(fontSize: 9.5, color: PdfColors.grey700)),
               ],
+            ),
+          ));
+        case BlockType.noteLink:
+          widgets.add(pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(vertical: 3),
+            child: pw.Text(
+              'Verknüpfte Notiz: ${b.text}',
+              style: pw.TextStyle(fontSize: 11.5, fontWeight: pw.FontWeight.bold, color: PdfColors.amber800),
             ),
           ));
         case BlockType.image:

@@ -16,6 +16,7 @@ const _uuid = Uuid();
 enum SidebarFilter {
   all,
   pinned,
+  openTodos,
   sharedWithMe,
   folder,
   trash,
@@ -29,9 +30,11 @@ class AppController extends ChangeNotifier {
 
   static const _kThemeMode = 'zw_theme_mode';
   static const _kAccent = 'zw_accent';
+  static const _kGridView = 'zw_grid_view';
 
   ThemeMode _themeMode = ThemeMode.system;
   ZettelAccent _accent = ZettelAccent.amber;
+  bool _isGridView = false;
   SidebarFilter _filter = SidebarFilter.all;
   String? _selectedFolderId;
   String? _selectedTag;
@@ -50,6 +53,7 @@ class AppController extends ChangeNotifier {
 
   ThemeMode get themeMode => _themeMode;
   ZettelAccent get accent => _accent;
+  bool get isGridView => _isGridView;
   SidebarFilter get filter => _filter;
   String? get selectedFolderId => _selectedFolderId;
   String? get selectedTag => _selectedTag;
@@ -84,6 +88,7 @@ class AppController extends ChangeNotifier {
     if (modeStr == 'light') _themeMode = ThemeMode.light;
     if (modeStr == 'dark') _themeMode = ThemeMode.dark;
     _accent = ZettelAccent.fromName(prefs.getString(_kAccent));
+    _isGridView = prefs.getBool(_kGridView) ?? false;
 
     sync.onRemoteChange = (_) => syncNow();
     sync.onConnectionStateChanged = (state) {
@@ -167,12 +172,27 @@ class AppController extends ChangeNotifier {
     await prefs.setString(_kAccent, accent.name);
   }
 
+  Future<void> toggleGridView() async {
+    _isGridView = !_isGridView;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kGridView, _isGridView);
+  }
+
+  Future<void> openNoteById(String noteId) async {
+    final note = await db.getNoteById(noteId);
+    if (note != null) {
+      _selectedNote = note;
+      notifyListeners();
+    }
+  }
+
   Future<void> reload() async {
     _folders = await db.getFolders();
     _sharedFolderIds = await db.getSharedFolderIds();
     _sharedNoteIds = await db.getSharedNoteIds();
 
-    _notes = await db.getNotes(
+    var loadedNotes = await db.getNotes(
       folderId: _filter == SidebarFilter.folder ? _selectedFolderId : null,
       onlyPinned: _filter == SidebarFilter.pinned,
       onlySharedWithMe: _filter == SidebarFilter.sharedWithMe,
@@ -180,6 +200,13 @@ class AppController extends ChangeNotifier {
       tag: _selectedTag,
       searchQuery: _searchQuery,
     );
+
+    if (_filter == SidebarFilter.openTodos && _searchQuery.trim().isEmpty) {
+      loadedNotes = loadedNotes
+          .where((n) => NoteDocument.fromJsonString(n.contentJson).openTodoCount > 0)
+          .toList();
+    }
+    _notes = loadedNotes;
 
     if (_selectedNote != null) {
       final refreshed = await db.getNoteById(_selectedNote!.id);

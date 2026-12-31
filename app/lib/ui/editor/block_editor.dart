@@ -8,6 +8,8 @@ import '../../models/note_block.dart';
 import '../../services/link_preview_service.dart';
 import '../../state/app_controller.dart';
 import '../dialogs/export_sheet.dart';
+import '../dialogs/move_folder_dialog.dart';
+import 'inline_rich_text_controller.dart';
 
 class _EditorSnapshot {
   final String title;
@@ -39,7 +41,7 @@ class _BlockEditorState extends State<BlockEditor> {
 
   late TextEditingController _titleController;
   late List<NoteBlock> _blocks;
-  final Map<String, TextEditingController> _blockControllers = {};
+  final Map<String, InlineRichTextController> _blockControllers = {};
   final Map<String, FocusNode> _focusNodes = {};
   final Map<String, Future<Uint8List?>> _mediaFutures = {};
   String? _activeBlockId;
@@ -168,10 +170,10 @@ class _BlockEditorState extends State<BlockEditor> {
     _applySnapshot(next);
   }
 
-  TextEditingController _ensureControllerFor(NoteBlock block) {
+  InlineRichTextController _ensureControllerFor(NoteBlock block) {
     return _blockControllers.putIfAbsent(
       block.id,
-      () => TextEditingController(text: block.text),
+      () => InlineRichTextController(text: block.text),
     );
   }
 
@@ -541,6 +543,163 @@ class _BlockEditorState extends State<BlockEditor> {
     }
   }
 
+  int _headingLevel(BlockType type) {
+    return switch (type) {
+      BlockType.heading1 => 1,
+      BlockType.heading2 => 2,
+      BlockType.heading3 => 3,
+      _ => 0,
+    };
+  }
+
+  /// Returns the set of block indices hidden under collapsed headings,
+  /// and a map of collapsed heading index -> count of hidden blocks.
+  ({Set<int> hidden, Map<int, int> hiddenCounts}) _computeCollapsedState() {
+    final hidden = <int>{};
+    final counts = <int, int>{};
+    int? activeCollapseLevel;
+    int? activeCollapseHeadingIdx;
+
+    for (var i = 0; i < _blocks.length; i++) {
+      final level = _headingLevel(_blocks[i].type);
+      if (activeCollapseLevel != null) {
+        if (level > 0 && level <= activeCollapseLevel) {
+          activeCollapseLevel = null;
+          activeCollapseHeadingIdx = null;
+        } else {
+          hidden.add(i);
+          counts[activeCollapseHeadingIdx!] = (counts[activeCollapseHeadingIdx] ?? 0) + 1;
+          continue;
+        }
+      }
+      if (level > 0 && _blocks[i].collapsed) {
+        activeCollapseLevel = level;
+        activeCollapseHeadingIdx = i;
+        counts[i] = 0;
+      }
+    }
+    return (hidden: hidden, hiddenCounts: counts);
+  }
+
+  void _applyInlineOrBlockFormat({
+    required String marker,
+    required NoteBlock Function(NoteBlock) blockFallbackToggle,
+  }) {
+    final active = _activeBlock;
+    if (active == null) return;
+    final ctrl = _blockControllers[active.id];
+    if (ctrl != null &&
+        ctrl.selection.isValid &&
+        !ctrl.selection.isCollapsed &&
+        ctrl.selection.start >= 0 &&
+        ctrl.selection.end <= ctrl.text.length) {
+      final start = ctrl.selection.start;
+      final end = ctrl.selection.end;
+      final text = ctrl.text;
+      final selected = text.substring(start, end);
+      String nextText;
+      TextSelection nextSelection;
+
+      if (selected.startsWith(marker) &&
+          selected.endsWith(marker) &&
+          selected.length > marker.length * 2) {
+        final unwrapped = selected.substring(marker.length, selected.length - marker.length);
+        nextText = text.replaceRange(start, end, unwrapped);
+        nextSelection = TextSelection(baseOffset: start, extentOffset: start + unwrapped.length);
+      } else {
+        final wrapped = '$marker$selected$marker';
+        nextText = text.replaceRange(start, end, wrapped);
+        nextSelection = TextSelection(baseOffset: start, extentOffset: start + wrapped.length);
+      }
+
+      ctrl.value = TextEditingValue(text: nextText, selection: nextSelection);
+      _updateBlock(active.id, (b) => b.copyWith(text: nextText));
+      return;
+    }
+
+    _updateBlock(active.id, blockFallbackToggle);
+  }
+
+  Future<void> _showInsertNoteLinkDialog() async {
+    if (!widget.note.canWrite) return;
+    final allNotes = await widget.controller.getAllActiveNotes();
+    final candidates = allNotes.where((n) => n.id != widget.note.id).toList();
+    if (!mounted) return;
+
+    var query = '';
+    final picked = await showDialog<NoteModel>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final filtered = query.trim().isEmpty
+              ? candidates
+              : candidates.where((n) {
+                  final q = query.trim().toLowerCase();
+                  return n.title.toLowerCase().contains(q) ||
+                      n.plainText.toLowerCase().contains(q);
+                }).toList();
+          return AlertDialog(
+            title: const Text('Notiz verknüpfen'),
+            content: SizedBox(
+              width: 360,
+              height: 360,
+              child: Column(
+                children: [
+                  TextField(
+                    autofocus: true,
+                    decoration: const InputDecoration(
+                      hintText: 'Notiz suchen…',
+                      prefixIcon: Icon(Icons.search, size: 18),
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    onChanged: (v) => setDialogState(() => query = v),
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? const Center(child: Text('Keine weiteren Notizen gefunden'))
+                        : ListView.builder(
+                            itemCount: filtered.length,
+                            itemBuilder: (_, i) {
+                              final n = filtered[i];
+                              return ListTile(
+                                dense: true,
+                                leading: const Icon(Icons.description_outlined, size: 18),
+                                title: Text(
+                                  n.title.isEmpty ? 'Unbenannte Notiz' : n.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                onTap: () => Navigator.pop(ctx, n),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Abbrechen')),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (picked != null) {
+      _insertBlockAfter(
+        _activeIndex,
+        NoteBlock.create(
+          type: BlockType.noteLink,
+          text: picked.title.isEmpty ? 'Unbenannte Notiz' : picked.title,
+          linkedNoteId: picked.id,
+        ),
+        focus: false,
+      );
+    }
+  }
+
   int _computeNumberedIndex(int index) {
     final current = _blocks[index];
     var count = 1;
@@ -563,6 +722,7 @@ class _BlockEditorState extends State<BlockEditor> {
     final scheme = theme.colorScheme;
     final readOnly = !widget.note.canWrite || widget.note.isTrashed;
     final hasTodos = _blocks.any((b) => b.type == BlockType.todo);
+    final collapseState = _computeCollapsedState();
 
     return CallbackShortcuts(
       bindings: {
@@ -627,6 +787,12 @@ class _BlockEditorState extends State<BlockEditor> {
                                       switch (action) {
                                         case 'pin':
                                           widget.controller.togglePin(widget.note);
+                                        case 'move':
+                                          showMoveToFolderSheet(
+                                            context: context,
+                                            controller: widget.controller,
+                                            note: widget.note,
+                                          );
                                         case 'share':
                                           widget.onShare?.call();
                                         case 'export':
@@ -655,6 +821,16 @@ class _BlockEditorState extends State<BlockEditor> {
                                             title: Text(
                                               widget.note.isPinned ? 'Lösen' : 'Anpinnen',
                                             ),
+                                          ),
+                                        ),
+                                      if (!readOnly)
+                                        const PopupMenuItem(
+                                          value: 'move',
+                                          child: ListTile(
+                                            dense: true,
+                                            contentPadding: EdgeInsets.zero,
+                                            leading: Icon(Icons.drive_file_move_outlined, size: 20),
+                                            title: Text('In Ordner verschieben'),
                                           ),
                                         ),
                                       if (widget.onShare != null &&
@@ -775,6 +951,10 @@ class _BlockEditorState extends State<BlockEditor> {
                         onReorder: readOnly ? (_, __) {} : _reorderBlocks,
                         itemBuilder: (context, index) {
                           final block = _blocks[index];
+                          if (collapseState.hidden.contains(index)) {
+                            return SizedBox.shrink(key: ValueKey(block.id));
+                          }
+                          final hiddenCount = collapseState.hiddenCounts[index];
                           return Material(
                             key: ValueKey(block.id),
                             color: Colors.transparent,
@@ -793,7 +973,13 @@ class _BlockEditorState extends State<BlockEditor> {
                                       ),
                                     ),
                                   ),
-                                Expanded(child: _buildBlockWidget(index, readOnly)),
+                                Expanded(
+                                  child: _buildBlockWidget(
+                                    index,
+                                    readOnly,
+                                    collapsedHiddenCount: hiddenCount,
+                                  ),
+                                ),
                               ],
                             ),
                           );
@@ -829,7 +1015,7 @@ class _BlockEditorState extends State<BlockEditor> {
     );
   }
 
-  Widget _buildBlockWidget(int index, bool readOnly) {
+  Widget _buildBlockWidget(int index, bool readOnly, {int? collapsedHiddenCount}) {
     final block = _blocks[index];
     final isActive = block.id == _activeBlockId;
     final scheme = Theme.of(context).colorScheme;
@@ -870,12 +1056,56 @@ class _BlockEditorState extends State<BlockEditor> {
       case BlockType.link:
         return _buildLinkBlock(index, block, readOnly);
 
+      case BlockType.noteLink:
+        return _buildNoteLinkBlock(index, block, readOnly);
+
       default:
-        return _buildTextBlock(index, block, readOnly);
+        return _buildTextBlock(index, block, readOnly, collapsedHiddenCount: collapsedHiddenCount);
     }
   }
 
-  Widget _buildTextBlock(int index, NoteBlock block, bool readOnly) {
+  Widget _buildNoteLinkBlock(int index, NoteBlock block, bool readOnly) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 5),
+      elevation: 0,
+      color: scheme.primaryContainer.withValues(alpha: 0.45),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: scheme.primary.withValues(alpha: 0.35)),
+      ),
+      child: ListTile(
+        dense: true,
+        leading: Icon(Icons.description_outlined, color: scheme.primary, size: 20),
+        title: Text(
+          block.text.isEmpty ? 'Verknüpfte Notiz' : block.text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: scheme.primary, fontWeight: FontWeight.w600),
+        ),
+        subtitle: const Text('Verknüpfte Notiz öffnen', style: TextStyle(fontSize: 11.5)),
+        trailing: readOnly
+            ? Icon(Icons.arrow_forward_ios, size: 14, color: scheme.primary)
+            : IconButton(
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: () => _removeBlockAt(index),
+              ),
+        onTap: () {
+          final id = block.linkedNoteId;
+          if (id != null && id.isNotEmpty) {
+            widget.controller.openNoteById(id);
+          }
+        },
+      ),
+    );
+  }
+
+  Widget _buildTextBlock(
+    int index,
+    NoteBlock block,
+    bool readOnly, {
+    int? collapsedHiddenCount,
+  }) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final ctrl = _ensureControllerFor(block);
@@ -918,7 +1148,25 @@ class _BlockEditorState extends State<BlockEditor> {
     final indentPx = block.indent * 22.0;
 
     Widget? leading;
-    if (block.type == BlockType.bullet) {
+    final isHeading = _headingLevel(block.type) > 0;
+    if (isHeading) {
+      leading = InkWell(
+        borderRadius: BorderRadius.circular(6),
+        onTap: () => _updateBlock(
+          block.id,
+          (b) => b.copyWith(collapsed: !b.collapsed),
+          recordUndo: false,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.only(right: 4, top: 4),
+          child: Icon(
+            block.collapsed ? Icons.chevron_right_rounded : Icons.expand_more_rounded,
+            size: 20,
+            color: scheme.primary,
+          ),
+        ),
+      );
+    } else if (block.type == BlockType.bullet) {
       final bullets = ['•', '◦', '▪', '•', '◦', '▪'];
       leading = Padding(
         padding: const EdgeInsets.only(right: 8, top: 3),
@@ -1005,6 +1253,33 @@ class _BlockEditorState extends State<BlockEditor> {
         children: [
           if (leading != null) leading,
           Expanded(child: field),
+          if (isHeading && block.collapsed && (collapsedHiddenCount ?? 0) > 0)
+            Padding(
+              padding: const EdgeInsets.only(left: 6, top: 6),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => _updateBlock(
+                  block.id,
+                  (b) => b.copyWith(collapsed: false),
+                  recordUndo: false,
+                ),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: scheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    '+$collapsedHiddenCount',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: scheme.onPrimaryContainer,
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -1502,51 +1777,57 @@ class _BlockEditorState extends State<BlockEditor> {
             ),
             _toolBtn(
               icon: Icons.format_bold,
-              tooltip: 'Fett',
+              tooltip: 'Fett (Markierung oder Absatz)',
               selected: active?.bold == true,
-              onPressed: () => active != null
-                  ? _updateBlock(active.id, (b) => b.copyWith(bold: !b.bold))
-                  : null,
+              onPressed: () => _applyInlineOrBlockFormat(
+                marker: '**',
+                blockFallbackToggle: (b) => b.copyWith(bold: !b.bold),
+              ),
             ),
             _toolBtn(
               icon: Icons.format_italic,
-              tooltip: 'Kursiv',
+              tooltip: 'Kursiv (Markierung oder Absatz)',
               selected: active?.italic == true,
-              onPressed: () => active != null
-                  ? _updateBlock(active.id, (b) => b.copyWith(italic: !b.italic))
-                  : null,
+              onPressed: () => _applyInlineOrBlockFormat(
+                marker: '*',
+                blockFallbackToggle: (b) => b.copyWith(italic: !b.italic),
+              ),
             ),
             _toolBtn(
               icon: Icons.format_underline,
-              tooltip: 'Unterstrichen',
+              tooltip: 'Unterstrichen (Markierung oder Absatz)',
               selected: active?.underline == true,
-              onPressed: () => active != null
-                  ? _updateBlock(active.id, (b) => b.copyWith(underline: !b.underline))
-                  : null,
+              onPressed: () => _applyInlineOrBlockFormat(
+                marker: '__',
+                blockFallbackToggle: (b) => b.copyWith(underline: !b.underline),
+              ),
             ),
             _toolBtn(
               icon: Icons.strikethrough_s,
-              tooltip: 'Durchgestrichen',
+              tooltip: 'Durchgestrichen (Markierung oder Absatz)',
               selected: active?.strikethrough == true,
-              onPressed: () => active != null
-                  ? _updateBlock(active.id, (b) => b.copyWith(strikethrough: !b.strikethrough))
-                  : null,
+              onPressed: () => _applyInlineOrBlockFormat(
+                marker: '~~',
+                blockFallbackToggle: (b) => b.copyWith(strikethrough: !b.strikethrough),
+              ),
             ),
             _toolBtn(
               icon: Icons.highlight,
-              tooltip: 'Markieren',
+              tooltip: 'Markieren (Markierung oder Absatz)',
               selected: active?.highlight == true,
-              onPressed: () => active != null
-                  ? _updateBlock(active.id, (b) => b.copyWith(highlight: !b.highlight))
-                  : null,
+              onPressed: () => _applyInlineOrBlockFormat(
+                marker: '==',
+                blockFallbackToggle: (b) => b.copyWith(highlight: !b.highlight),
+              ),
             ),
             _toolBtn(
               icon: Icons.code,
-              tooltip: 'Code',
+              tooltip: 'Code (Markierung oder Absatz)',
               selected: active?.code == true,
-              onPressed: () => active != null
-                  ? _updateBlock(active.id, (b) => b.copyWith(code: !b.code))
-                  : null,
+              onPressed: () => _applyInlineOrBlockFormat(
+                marker: '`',
+                blockFallbackToggle: (b) => b.copyWith(code: !b.code),
+              ),
             ),
             const VerticalDivider(indent: 10, endIndent: 10),
             _toolBtn(
@@ -1620,8 +1901,13 @@ class _BlockEditorState extends State<BlockEditor> {
             ),
             _toolBtn(
               icon: Icons.link_rounded,
-              tooltip: 'Link einfügen',
+              tooltip: 'Web-Link einfügen',
               onPressed: () => _showInsertLinkDialog(),
+            ),
+            _toolBtn(
+              icon: Icons.article_outlined,
+              tooltip: 'Notiz verknüpfen',
+              onPressed: _showInsertNoteLinkDialog,
             ),
             _toolBtn(
               icon: Icons.format_quote_outlined,
