@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_new_note_short">Neue Notiz</string>
+    <string name="shortcut_new_note_long">Neue Notiz erstellen</string>
+    <string name="shortcut_voice_short">Spracheingabe</string>
+    <string name="shortcut_voice_long">Neue Sprachnotiz aufnehmen</string>
+    <string name="widget_description">Zeigt angepinnte Notizen, offene ToDos oder eine ausgewählte Notiz.</string>
+</resources>

@@ -438,17 +438,23 @@ class SyncService {
     return data['id'] as String;
   }
 
-  Future<Uint8List?> fetchMediaBytes(String mediaId) async {
+  Future<File?> downloadMediaToFile(String mediaId, {String extension = 'webp'}) async {
     final cacheDir = await _mediaCacheDir();
-    final cachedFile = File(p.join(cacheDir.path, '$mediaId.webp'));
+    final cachedFile = File(p.join(cacheDir.path, '$mediaId.$extension'));
     if (await cachedFile.exists()) {
-      return cachedFile.readAsBytes();
+      return cachedFile;
     }
     if (!isAuthenticated) return null;
     final res = await _authorizedGet('/api/media/$mediaId');
     if (res.statusCode != 200) return null;
     await cachedFile.writeAsBytes(res.bodyBytes);
-    return res.bodyBytes;
+    return cachedFile;
+  }
+
+  Future<Uint8List?> fetchMediaBytes(String mediaId) async {
+    final file = await downloadMediaToFile(mediaId, extension: 'webp');
+    if (file == null) return null;
+    return file.readAsBytes();
   }
 
   Future<Directory> _mediaCacheDir() async {

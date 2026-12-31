@@ -62,6 +62,11 @@ class NoteExportService {
           buf.writeln('→ ${b.text.trim()}');
         case BlockType.image:
           buf.writeln('[Bild${b.text.trim().isNotEmpty ? ': ${b.text.trim()}' : ''}]');
+          if (b.ocrText?.trim().isNotEmpty == true) {
+            buf.writeln(b.ocrText!.trim());
+          }
+        case BlockType.pdf:
+          buf.writeln('[PDF: ${b.fileName ?? 'Dokument.pdf'}]');
         case BlockType.table:
           for (final row in b.rows) {
             buf.writeln(row.join(' | '));
@@ -126,6 +131,11 @@ class NoteExportService {
           buf.writeln('[[${b.text.trim()}]]');
         case BlockType.image:
           buf.writeln('![${b.text.trim()}](image)');
+          if (b.ocrText?.trim().isNotEmpty == true) {
+            buf.writeln('\n> OCR: ${b.ocrText!.trim()}\n');
+          }
+        case BlockType.pdf:
+          buf.writeln('[PDF: ${b.fileName ?? 'Dokument.pdf'}](attachment.pdf)');
         case BlockType.table:
           if (b.rows.isNotEmpty) {
             final header = b.rows.first;
@@ -258,6 +268,14 @@ class NoteExportService {
           if (b.text.trim().isNotEmpty) {
             widgets.add(pw.Text(b.text.trim(), style: const pw.TextStyle(fontSize: 9.5, color: PdfColors.grey600)));
           }
+        case BlockType.pdf:
+          widgets.add(pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(vertical: 4),
+            child: pw.Text(
+              'PDF-Anhang: ${b.fileName ?? 'Dokument.pdf'}',
+              style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold, color: PdfColors.red700),
+            ),
+          ));
         case BlockType.table:
           if (b.rows.isNotEmpty) {
             widgets.add(pw.Padding(

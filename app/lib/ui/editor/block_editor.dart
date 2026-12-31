@@ -1,14 +1,18 @@
 import 'dart:io';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../models/entities.dart';
 import '../../models/note_block.dart';
 import '../../services/link_preview_service.dart';
+import '../../services/ocr_service.dart';
 import '../../state/app_controller.dart';
 import '../dialogs/export_sheet.dart';
 import '../dialogs/move_folder_dialog.dart';
+import '../dialogs/voice_capture_sheet.dart';
 import 'inline_rich_text_controller.dart';
 
 class _EditorSnapshot {
@@ -58,6 +62,7 @@ class _BlockEditorState extends State<BlockEditor> {
   void initState() {
     super.initState();
     _loadFromNote(widget.note);
+    _checkPendingVoice();
   }
 
   @override
@@ -68,9 +73,19 @@ class _BlockEditorState extends State<BlockEditor> {
       _undoStack.clear();
       _redoStack.clear();
       _loadFromNote(widget.note);
+      _checkPendingVoice();
     } else if (oldWidget.note.version != widget.note.version && !widget.note.dirty) {
       _disposeBlockControllers();
       _loadFromNote(widget.note);
+    }
+  }
+
+  void _checkPendingVoice() {
+    if (widget.controller.pendingVoiceCapture) {
+      widget.controller.consumePendingVoiceCapture();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openVoiceCapture();
+      });
     }
   }
 
@@ -389,10 +404,38 @@ class _BlockEditorState extends State<BlockEditor> {
     _commitChanges();
   }
 
-  Future<void> _pickAndInsertImage() async {
+  Future<void> _pickAndInsertImage({ImageSource? source}) async {
     if (!widget.note.canWrite) return;
+    ImageSource? chosen = source;
+    if (chosen == null && (Platform.isAndroid || Platform.isIOS)) {
+      chosen = await showModalBottomSheet<ImageSource>(
+        context: context,
+        builder: (ctx) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.camera_alt_outlined),
+                title: const Text('Kamera (Foto / Dokument scannen)'),
+                subtitle: const Text('Mit automatischer On-Device-Texterkennung (OCR)'),
+                onTap: () => Navigator.pop(ctx, ImageSource.camera),
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined),
+                title: const Text('Aus Galerie wählen'),
+                onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+              ),
+              const SizedBox(height: 6),
+            ],
+          ),
+        ),
+      );
+      if (chosen == null) return;
+    }
+    chosen ??= ImageSource.gallery;
+
     try {
-      final picked = await _imagePicker.pickImage(source: ImageSource.gallery, imageQuality: 90);
+      final picked = await _imagePicker.pickImage(source: chosen, imageQuality: 90);
       if (picked == null) return;
       final file = File(picked.path);
       String? mediaId;
@@ -407,12 +450,19 @@ class _BlockEditorState extends State<BlockEditor> {
           }
         }
       }
+
+      String? ocrText;
+      if (chosen == ImageSource.camera && OcrService.isSupported) {
+        ocrText = await OcrService.recognizeTextFromFile(file.path);
+      }
+
       _insertBlockAfter(
         _activeIndex,
         NoteBlock.create(
           type: BlockType.image,
           mediaId: mediaId,
           localImagePath: file.path,
+          ocrText: ocrText,
         ),
         focus: false,
       );
@@ -422,6 +472,99 @@ class _BlockEditorState extends State<BlockEditor> {
           SnackBar(content: Text('Bild konnte nicht geladen werden: $e')),
         );
       }
+    }
+  }
+
+  Future<void> _runOcrOnImageBlock(NoteBlock block) async {
+    String? path = block.localImagePath;
+    if ((path == null || !File(path).existsSync()) && block.mediaId != null) {
+      final downloaded = await widget.controller.sync.downloadMediaToFile(block.mediaId!);
+      path = downloaded?.path;
+    }
+    if (path == null || !File(path).existsSync()) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Bild lokal nicht verfügbar für OCR.')),
+        );
+      }
+      return;
+    }
+    final text = await OcrService.recognizeTextFromFile(path);
+    if (!mounted) return;
+    if (text == null || text.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Kein Text im Bild erkannt.')),
+      );
+      return;
+    }
+    _updateBlock(block.id, (b) => b.copyWith(ocrText: text));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Text per On-Device OCR erkannt & für Suche gespeichert.')),
+    );
+  }
+
+  Future<void> _pickAndInsertPdf() async {
+    if (!widget.note.canWrite) return;
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['pdf'],
+      );
+      if (result == null || result.files.isEmpty) return;
+      final picked = result.files.first;
+      if (picked.path == null) return;
+      final file = File(picked.path!);
+      final sizeBytes = await file.length();
+
+      String? mediaId;
+      if (widget.controller.isAuthenticated) {
+        try {
+          mediaId = await widget.controller.uploadImageForNote(file, widget.note.id);
+        } catch (e) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('PDF offline gespeichert (Upload später): $e')),
+            );
+          }
+        }
+      }
+
+      _insertBlockAfter(
+        _activeIndex,
+        NoteBlock.create(
+          type: BlockType.pdf,
+          fileName: picked.name,
+          fileSizeBytes: sizeBytes,
+          mediaId: mediaId,
+          localImagePath: file.path,
+        ),
+        focus: false,
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('PDF konnte nicht angehängt werden: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _openVoiceCapture() async {
+    if (!widget.note.canWrite) return;
+    final spoken = await showVoiceCaptureSheet(context);
+    if (spoken == null || spoken.trim().isEmpty || !mounted) return;
+    final active = _activeBlock;
+    if (active != null &&
+        active.type == BlockType.paragraph &&
+        active.text.trim().isEmpty) {
+      final ctrl = _ensureControllerFor(active);
+      ctrl.value = TextEditingValue(
+        text: spoken.trim(),
+        selection: TextSelection.collapsed(offset: spoken.trim().length),
+      );
+      _updateBlock(active.id, (b) => b.copyWith(text: spoken.trim()));
+    } else {
+      _insertBlockAfter(_activeIndex, NoteBlock.create(text: spoken.trim()));
     }
   }
 
@@ -1050,6 +1193,9 @@ class _BlockEditorState extends State<BlockEditor> {
       case BlockType.image:
         return _buildImageBlock(index, block, readOnly);
 
+      case BlockType.pdf:
+        return _buildPdfBlock(index, block, readOnly);
+
       case BlockType.table:
         return _buildTableBlock(index, block, readOnly);
 
@@ -1374,9 +1520,22 @@ class _BlockEditorState extends State<BlockEditor> {
                   Positioned(
                     top: 4,
                     right: 4,
-                    child: IconButton.filledTonal(
-                      icon: const Icon(Icons.delete_outline, size: 18),
-                      onPressed: () => _removeBlockAt(index),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (OcrService.isSupported)
+                          IconButton.filledTonal(
+                            tooltip: 'Text im Bild erkennen (OCR)',
+                            icon: const Icon(Icons.document_scanner_outlined, size: 18),
+                            onPressed: () => _runOcrOnImageBlock(block),
+                          ),
+                        const SizedBox(width: 4),
+                        IconButton.filledTonal(
+                          tooltip: 'Bild löschen',
+                          icon: const Icon(Icons.delete_outline, size: 18),
+                          onPressed: () => _removeBlockAt(index),
+                        ),
+                      ],
                     ),
                   ),
               ],
@@ -1396,8 +1555,109 @@ class _BlockEditorState extends State<BlockEditor> {
                 _commitChanges();
               },
             ),
+            if (block.ocrText?.trim().isNotEmpty == true) ...[
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerLowest,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: scheme.outlineVariant),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.document_scanner_outlined, size: 14, color: scheme.primary),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Erkannter Text (durchsuchbar)',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: scheme.primary,
+                          ),
+                        ),
+                        const Spacer(),
+                        if (!readOnly)
+                          TextButton(
+                            onPressed: () => _insertBlockAfter(
+                              index,
+                              NoteBlock.create(text: block.ocrText!.trim()),
+                            ),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                            ),
+                            child: const Text('Als Text einfügen', style: TextStyle(fontSize: 11.5)),
+                          ),
+                      ],
+                    ),
+                    Text(
+                      block.ocrText!.trim(),
+                      maxLines: 4,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.onSurface.withValues(alpha: 0.75),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildPdfBlock(int index, NoteBlock block, bool readOnly) {
+    final scheme = Theme.of(context).colorScheme;
+    final name = block.fileName ?? 'Dokument.pdf';
+    final sizeKb = block.fileSizeBytes != null
+        ? '${(block.fileSizeBytes! / 1024).toStringAsFixed(0)} KB'
+        : 'PDF-Anhang';
+
+    Future<void> openOrSharePdf() async {
+      String? filePath = block.localImagePath;
+      if ((filePath == null || !File(filePath).existsSync()) && block.mediaId != null) {
+        final file = await widget.controller.sync.downloadMediaToFile(
+          block.mediaId!,
+          extension: 'pdf',
+        );
+        filePath = file?.path;
+      }
+      if (filePath != null && File(filePath).existsSync()) {
+        await Share.shareXFiles([XFile(filePath, mimeType: 'application/pdf')], subject: name);
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('PDF offline nicht verfügbar.')),
+        );
+      }
+    }
+
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      elevation: 0,
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      child: ListTile(
+        leading: const Icon(Icons.picture_as_pdf_rounded, color: Colors.redAccent, size: 28),
+        title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: Text(sizeKb, style: const TextStyle(fontSize: 12)),
+        onTap: openOrSharePdf,
+        trailing: readOnly
+            ? const Icon(Icons.open_in_new, size: 18)
+            : IconButton(
+                tooltip: 'PDF entfernen',
+                icon: const Icon(Icons.delete_outline, size: 18),
+                onPressed: () => _removeBlockAt(index),
+              ),
       ),
     );
   }
@@ -1896,8 +2156,18 @@ class _BlockEditorState extends State<BlockEditor> {
             ),
             _toolBtn(
               icon: Icons.image_outlined,
-              tooltip: 'Bild einfügen',
+              tooltip: 'Foto / Kamera / Scan',
               onPressed: _pickAndInsertImage,
+            ),
+            _toolBtn(
+              icon: Icons.picture_as_pdf_outlined,
+              tooltip: 'PDF anhängen',
+              onPressed: _pickAndInsertPdf,
+            ),
+            _toolBtn(
+              icon: Icons.mic_none_rounded,
+              tooltip: 'Spracheingabe (On-Device)',
+              onPressed: _openVoiceCapture,
             ),
             _toolBtn(
               icon: Icons.link_rounded,

@@ -67,6 +67,6 @@ export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig 
     allowRegistration:
       overrides.allowRegistration ?? (process.env.ALLOW_REGISTRATION ?? 'true').toLowerCase() === 'true',
     corsOrigins,
-    maxUploadBytes: overrides.maxUploadBytes ?? 10 * 1024 * 1024, // 10 MB
+    maxUploadBytes: overrides.maxUploadBytes ?? 15 * 1024 * 1024, // 15 MB
   };
 }

@@ -33,6 +33,16 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "uk.sotsog.zettelwerk/widget")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "refreshWidgets" -> {
+                        ZettelwerkWidgetProvider.refreshAll(applicationContext)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -14,6 +14,7 @@ enum BlockType {
   quote,
   divider,
   image,
+  pdf,
   table,
   link,
   noteLink;
@@ -47,6 +48,9 @@ class NoteBlock {
   final String? linkedNoteId;
   final String? mediaId;
   final String? localImagePath;
+  final String? ocrText;
+  final String? fileName;
+  final int? fileSizeBytes;
   final List<List<String>> rows;
 
   const NoteBlock({
@@ -70,6 +74,9 @@ class NoteBlock {
     this.linkedNoteId,
     this.mediaId,
     this.localImagePath,
+    this.ocrText,
+    this.fileName,
+    this.fileSizeBytes,
     this.rows = const [],
   });
 
@@ -87,6 +94,9 @@ class NoteBlock {
     String? linkedNoteId,
     String? mediaId,
     String? localImagePath,
+    String? ocrText,
+    String? fileName,
+    int? fileSizeBytes,
     List<List<String>>? rows,
   }) {
     return NoteBlock(
@@ -104,6 +114,9 @@ class NoteBlock {
       linkedNoteId: linkedNoteId,
       mediaId: mediaId,
       localImagePath: localImagePath,
+      ocrText: ocrText,
+      fileName: fileName,
+      fileSizeBytes: fileSizeBytes,
       rows: rows ??
           (type == BlockType.table
               ? [
@@ -134,6 +147,9 @@ class NoteBlock {
     String? linkedNoteId,
     String? mediaId,
     String? localImagePath,
+    String? ocrText,
+    String? fileName,
+    int? fileSizeBytes,
     List<List<String>>? rows,
   }) {
     return NoteBlock(
@@ -157,6 +173,9 @@ class NoteBlock {
       linkedNoteId: linkedNoteId ?? this.linkedNoteId,
       mediaId: mediaId ?? this.mediaId,
       localImagePath: localImagePath ?? this.localImagePath,
+      ocrText: ocrText ?? this.ocrText,
+      fileName: fileName ?? this.fileName,
+      fileSizeBytes: fileSizeBytes ?? this.fileSizeBytes,
       rows: rows ?? this.rows,
     );
   }
@@ -183,6 +202,9 @@ class NoteBlock {
       if (linkedNoteId != null) 'linkedNoteId': linkedNoteId,
       if (mediaId != null) 'mediaId': mediaId,
       if (localImagePath != null) 'localImagePath': localImagePath,
+      if (ocrText != null && ocrText!.isNotEmpty) 'ocrText': ocrText,
+      if (fileName != null) 'fileName': fileName,
+      if (fileSizeBytes != null) 'fileSizeBytes': fileSizeBytes,
       if (rows.isNotEmpty) 'rows': rows,
     };
   }
@@ -219,6 +241,9 @@ class NoteBlock {
       linkedNoteId: json['linkedNoteId'] as String?,
       mediaId: json['mediaId'] as String?,
       localImagePath: json['localImagePath'] as String?,
+      ocrText: json['ocrText'] as String?,
+      fileName: json['fileName'] as String?,
+      fileSizeBytes: (json['fileSizeBytes'] as num?)?.toInt(),
       rows: parsedRows,
     );
   }
@@ -285,8 +310,12 @@ class NoteDocument {
         final link = block.url?.trim() ?? '';
         if (label.isNotEmpty) buffer.writeln(label);
         if (link.isNotEmpty) buffer.writeln(link);
-      } else if (block.text.trim().isNotEmpty) {
-        buffer.writeln(block.text.trim());
+      } else if (block.type == BlockType.pdf) {
+        if (block.fileName?.trim().isNotEmpty == true) buffer.writeln(block.fileName!.trim());
+        if (block.text.trim().isNotEmpty) buffer.writeln(block.text.trim());
+      } else {
+        if (block.text.trim().isNotEmpty) buffer.writeln(block.text.trim());
+        if (block.ocrText?.trim().isNotEmpty == true) buffer.writeln(block.ocrText!.trim());
       }
     }
     return buffer.toString().trim();

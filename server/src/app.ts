@@ -817,12 +817,13 @@ export async function buildServer(config: ServerConfig): Promise<BuiltServer> {
     const authUser = getAuthUser(request);
     const file = await request.file();
     if (!file) {
-      return reply.code(400).send({ error: 'No image file provided' });
+      return reply.code(400).send({ error: 'No file provided' });
     }
 
-    const allowedMimes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
-    if (!allowedMimes.has(file.mimetype)) {
-      return reply.code(415).send({ error: 'Unsupported image format' });
+    const allowedImageMimes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+    const isPdf = file.mimetype === 'application/pdf';
+    if (!allowedImageMimes.has(file.mimetype) && !isPdf) {
+      return reply.code(415).send({ error: 'Unsupported file format' });
     }
 
     const noteIdField = file.fields?.noteId;
@@ -842,32 +843,46 @@ export async function buildServer(config: ServerConfig): Promise<BuiltServer> {
       return reply.code(400).send({ error: 'Invalid file size' });
     }
 
-    // Re-encode via sharp: validates true image magic/structure, strips EXIF, converts to WebP
-    let webpBuffer: Buffer;
-    try {
-      webpBuffer = await sharp(rawBuffer)
-        .rotate()
-        .resize({ width: 2048, height: 2048, fit: 'inside', withoutEnlargement: true })
-        .webp({ quality: 84 })
-        .toBuffer();
-    } catch {
-      return reply.code(400).send({ error: 'Invalid or corrupted image file' });
+    const mediaId = crypto.randomUUID();
+    let finalBuffer: Buffer;
+    let finalMime: string;
+    let storageName: string;
+
+    if (isPdf) {
+      // Validate PDF magic header ("%PDF-")
+      if (rawBuffer.length < 5 || rawBuffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        return reply.code(400).send({ error: 'Invalid PDF file' });
+      }
+      finalBuffer = rawBuffer;
+      finalMime = 'application/pdf';
+      storageName = `${mediaId}.pdf`;
+    } else {
+      // Re-encode via sharp: validates true image magic/structure, strips EXIF, converts to WebP
+      try {
+        finalBuffer = await sharp(rawBuffer)
+          .rotate()
+          .resize({ width: 2048, height: 2048, fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 84 })
+          .toBuffer();
+      } catch {
+        return reply.code(400).send({ error: 'Invalid or corrupted image file' });
+      }
+      finalMime = 'image/webp';
+      storageName = `${mediaId}.webp`;
     }
 
-    const mediaId = crypto.randomUUID();
-    const storageName = `${mediaId}.webp`;
     const targetPath = resolveMediaPath(config.mediaDir, storageName);
-    await fs.writeFile(targetPath, webpBuffer, { mode: 0o600 });
+    await fs.writeFile(targetPath, finalBuffer, { mode: 0o600 });
 
     db.prepare(
       `INSERT INTO media (id, owner_id, note_id, mime_type, size_bytes, storage_name, created_at)
-       VALUES (?, ?, ?, 'image/webp', ?, ?, ?)`
-    ).run(mediaId, authUser.id, noteId, webpBuffer.length, storageName, Date.now());
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(mediaId, authUser.id, noteId, finalMime, finalBuffer.length, storageName, Date.now());
 
     return reply.code(201).send({
       id: mediaId,
-      mimeType: 'image/webp',
-      sizeBytes: webpBuffer.length,
+      mimeType: finalMime,
+      sizeBytes: finalBuffer.length,
     });
   });
 
@@ -893,10 +908,11 @@ export async function buildServer(config: ServerConfig): Promise<BuiltServer> {
     try {
       const targetPath = resolveMediaPath(config.mediaDir, row.storage_name);
       const bytes = await fs.readFile(targetPath);
+      const disposition = row.mime_type === 'application/pdf' ? 'attachment' : 'inline';
       return reply
         .header('Content-Type', row.mime_type)
         .header('X-Content-Type-Options', 'nosniff')
-        .header('Content-Disposition', `inline; filename="${path.basename(row.storage_name)}"`)
+        .header('Content-Disposition', `${disposition}; filename="${path.basename(row.storage_name)}"`)
         .header('Cache-Control', 'private, max-age=86400')
         .send(bytes);
     } catch {

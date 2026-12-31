@@ -9,6 +9,7 @@ import '../models/note_block.dart';
 import '../services/link_preview_service.dart';
 import '../services/share_receiver_service.dart';
 import '../services/sync_service.dart';
+import '../services/widget_bridge.dart';
 import '../ui/theme.dart';
 
 const _uuid = Uuid();
@@ -50,7 +51,15 @@ class AppController extends ChangeNotifier {
   SyncConnectionState _syncState = SyncConnectionState.offline;
   String? _lastSyncError;
   bool _isSyncing = false;
+  bool _pendingVoiceCapture = false;
   Timer? _autoSaveTimer;
+
+  bool get pendingVoiceCapture => _pendingVoiceCapture;
+  void consumePendingVoiceCapture() {
+    if (_pendingVoiceCapture) {
+      _pendingVoiceCapture = false;
+    }
+  }
 
   ThemeMode get themeMode => _themeMode;
   ZettelAccent get accent => _accent;
@@ -217,6 +226,7 @@ class AppController extends ChangeNotifier {
       _selectedNote = refreshed;
     }
     notifyListeners();
+    unawaited(WidgetBridge.refreshWidgets());
   }
 
   Future<void> selectFilter(SidebarFilter filter, {String? folderId}) async {
@@ -398,6 +408,7 @@ class AppController extends ChangeNotifier {
     _autoSaveTimer?.cancel();
     _autoSaveTimer = Timer(const Duration(milliseconds: 350), () async {
       await db.upsertNote(updated);
+      unawaited(WidgetBridge.refreshWidgets());
       unawaited(syncNow());
     });
   }
@@ -584,6 +595,10 @@ class AppController extends ChangeNotifier {
       final title = uri.queryParameters['title'] ?? '';
       final body = uri.queryParameters['body'] ?? '';
       await createNote(title: title, initialBody: body);
+    } else if (uri.host == 'voice') {
+      await createNote(title: 'Sprachnotiz');
+      _pendingVoiceCapture = true;
+      notifyListeners();
     }
   }
 
